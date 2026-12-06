@@ -300,6 +300,33 @@ async def _process_uploaded_files(source_id: int, file_paths: list[str]):
         finally:
             await db.close()
 
+async def process_downloaded_source(source_id: int, image_dir: str):
+    """OCR a book whose images were downloaded elsewhere and are already in image_dir."""
+    async with site_slots("Import"):
+        start_progress(source_id)
+        try:
+            image_paths = image_files(image_dir) if os.path.isdir(image_dir) else []
+            update_progress(source_id, downloaded=len(image_paths), download_total=len(image_paths))
+            if not image_paths:
+                raise FileNotFoundError(f"No page images in {image_dir}")
+            await set_source_status(source_id, "Running OCR")
+            await ocr_pages(source_id, image_paths)
+            await set_source_status(source_id, "Completed")
+        except Exception as exc:
+            print(f"Failed to OCR imported source {source_id}: {exc}")
+            db = await get_db()
+            try:
+                await db.execute(
+                    "UPDATE sources SET status = 'Failed', error = ? WHERE id = ?",
+                    (format_error(exc), source_id),
+                )
+                await db.commit()
+            finally:
+                await db.close()
+        finally:
+            progress.pop(source_id, None)
+
+
 def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_saved=None) -> str | None:
     """Scrape one book and return the directory its page images were saved in.
 

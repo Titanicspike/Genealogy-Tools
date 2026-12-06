@@ -28,7 +28,7 @@ from typing import Literal
 from PIL import Image, ImageOps
 from database import init_db, get_db, clear_db, fail_interrupted_sources
 import ocr_engines
-from tasks import PAGE_OCR_CONCURRENCY, ocr_page, process_jiapu_source, process_uploaded_files, progress
+from tasks import PAGE_OCR_CONCURRENCY, image_files, ocr_page, process_downloaded_source, process_jiapu_source, process_uploaded_files, progress
 import re
 from contextlib import asynccontextmanager
 
@@ -214,6 +214,12 @@ class SourceInput(BaseModel):
     topic_id: int | None = None
 
 
+class ImportInput(BaseModel):
+    url: str
+    folder: str
+    topic_id: int | None = None
+
+
 async def save_topic(db, name):
     name = name.strip()
     if not name:
@@ -382,7 +388,7 @@ async def queue_retry(source_id: int, background_tasks: BackgroundTasks):
     try:
         await db.execute("BEGIN IMMEDIATE")
         cursor = await db.execute(
-            "SELECT url, category, status FROM sources WHERE id = ?", (source_id,)
+            "SELECT url, category, status, image_dir FROM sources WHERE id = ?", (source_id,)
         )
         source = await cursor.fetchone()
         if not source:
@@ -413,12 +419,73 @@ async def queue_retry(source_id: int, background_tasks: BackgroundTasks):
 
     if source["category"] == "Upload":
         background_tasks.add_task(process_uploaded_files, source_id, saved_paths)
+    elif source["image_dir"]:
+        background_tasks.add_task(process_downloaded_source, source_id, source["image_dir"])
     else:
         background_tasks.add_task(
             process_jiapu_source, source_id, source["url"], source["category"]
         )
 
     return {"id": source_id, "status": "Pending"}
+
+
+SCRAPE_ROOT = os.path.abspath("Scraping")
+
+
+@app.post("/api/sources/import")
+async def api_import_source(body: ImportInput, background_tasks: BackgroundTasks):
+    """Queue OCR for a book downloaded elsewhere (download_only.py), its images already on disk.
+
+    folder must be inside Scraping/, where the viewer serves images from. The
+    source keeps the book's original link and the folder's name as its title.
+    A link already in the library is refused unless that source failed, in
+    which case it is reused and re-run from the folder.
+    """
+    url = normalize_source_url(body.url)
+    category = categorize_url(url)
+    if category == "Unknown":
+        raise HTTPException(400, "Unsupported source website.")
+    folder = os.path.abspath(body.folder)
+    if not folder.lower().startswith(SCRAPE_ROOT.lower() + os.sep):
+        raise HTTPException(400, f"The folder must be inside {SCRAPE_ROOT}.")
+    if not os.path.isdir(folder) or not image_files(folder):
+        raise HTTPException(400, f"No page images in {folder}.")
+    title = os.path.basename(folder)
+
+    db = await get_db()
+    try:
+        await assert_topic_exists(db, body.topic_id)
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT id, status FROM sources WHERE url = ? ORDER BY id", (url,)
+        )
+        existing = await cursor.fetchall()
+        active = [row for row in existing if row["status"] != "Failed"]
+        if active:
+            raise HTTPException(
+                409, f"Already in the library as source {active[0]['id']} ({active[0]['status']})."
+            )
+        if existing:
+            source_id = existing[-1]["id"]
+            await db.execute("DELETE FROM pages WHERE source_id = ?", (source_id,))
+            await db.execute(
+                "UPDATE sources SET status = 'Pending', error = NULL, image_dir = ?, title = ?,"
+                " topic_id = COALESCE(?, topic_id) WHERE id = ?",
+                (folder, title, body.topic_id, source_id),
+            )
+        else:
+            cursor = await db.execute(
+                "INSERT INTO sources (url, category, status, title, topic_id, image_dir)"
+                " VALUES (?, ?, 'Pending', ?, ?, ?)",
+                (url, category, title, body.topic_id, folder),
+            )
+            source_id = cursor.lastrowid
+        await db.commit()
+    finally:
+        await db.close()
+
+    background_tasks.add_task(process_downloaded_source, source_id, folder)
+    return {"id": source_id, "title": title, "status": "Pending"}
 
 
 @app.get("/api/sources/{source_id}")

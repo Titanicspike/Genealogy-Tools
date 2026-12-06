@@ -43,6 +43,11 @@ async def init_db():
             await db.execute("ALTER TABLE sources ADD COLUMN title TEXT")
         if "error" not in columns:
             await db.execute("ALTER TABLE sources ADD COLUMN error TEXT")
+        # Set for books downloaded elsewhere (download_only.py) and imported
+        # with their images already on disk: OCR, and any retry, reads this
+        # folder instead of downloading the book again.
+        if "image_dir" not in columns:
+            await db.execute("ALTER TABLE sources ADD COLUMN image_dir TEXT")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_sources_topic_id ON sources(topic_id)")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS pages (

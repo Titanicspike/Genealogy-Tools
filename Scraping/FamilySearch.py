@@ -34,6 +34,10 @@ class Restricted(Exception):
     """FamilySearch refused the image: it can't be viewed online (HTTP 403)."""
 
 
+class SignedOut(RuntimeError):
+    """FamilySearch says the session isn't signed in (HTTP 401)."""
+
+
 def open_image_group(page, url):
     """Open a book's link and return the image group the viewer loads for it."""
     responses = []
@@ -83,7 +87,14 @@ def item_images(group, page_url):
 
 
 def download_image(page, apid, path):
-    """Save one full-size image to path; raise Restricted if FamilySearch refuses it."""
+    """Save one full-size image to path; raise Restricted if FamilySearch refuses it.
+
+    An image already at path is kept, so an interrupted book resumes where it
+    stopped. The image is written to path + ".part" and renamed once complete,
+    so a file at path is always a whole image.
+    """
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        return
     last_error = None
     for wait in (*RETRY_WAITS_S, None):
         try:
@@ -92,13 +103,15 @@ def download_image(page, apid, path):
             last_error = e
         else:
             if response.ok:
-                with open(path, "wb") as f:
+                partial = path + ".part"
+                with open(partial, "wb") as f:
                     f.write(response.body())
+                os.replace(partial, path)
                 return
             if response.status == 403:
                 raise Restricted(apid)
             if response.status == 401:
-                raise RuntimeError("FamilySearch says the session isn't signed in (HTTP 401)")
+                raise SignedOut("FamilySearch says the session isn't signed in (HTTP 401)")
             last_error = f"HTTP {response.status}"
         if wait is not None:
             print(f"Image {apid} failed ({last_error}); retrying in {wait}s")
@@ -123,6 +136,44 @@ def sign_in(page):
     print("Signed in")
 
 
+def download_book(page, url, savePath=FAMILYSEARCH_DIR, on_image=None, on_total=None):
+    """Download one book's images with a signed-in page.
+
+    Returns (directory, images in the book, images skipped as restricted).
+    on_image and on_total are as for main().
+    """
+    group = open_image_group(page, url)
+    folder_name = page.locator("h1.textBaseCss_tt5gnaq > span:nth-child(1)").inner_text()
+    fullSavePath = book_dir(savePath, SerializeFolderName(folder_name))
+    images = item_images(group, page.url)
+    total = len(images)
+    print(f"Scraping {folder_name}: {total} images "
+          f"(images {images[0][0]}-{images[-1][0]} of {len(group['imageApids'])})")
+    if on_total:
+        on_total(total)
+    restricted = 0
+    for number, apid in images:
+        # Named as the viewer's Download button names them: film number
+        # and the image's number in the whole group.
+        path = os.path.join(fullSavePath, f"{group['imageGroupNumber']}_{number:05d}.jpg")
+        try:
+            download_image(page, apid, path)
+        except Restricted:
+            restricted += 1
+            print(f"Image {number} is restricted; skipping it")
+            # Keep the page count to what can actually be downloaded.
+            if on_total:
+                on_total(total - restricted)
+            continue
+        if on_image:
+            on_image(path)
+    if restricted == total:
+        raise RuntimeError(f"All {total} images of {folder_name} are restricted")
+    skipped = f", skipped {restricted} restricted" if restricted else ""
+    print(f"Finished scraping {folder_name}{skipped}")
+    return fullSavePath, total, restricted
+
+
 def main(ids, savePath = FAMILYSEARCH_DIR, on_image=None, on_total=None):
     """Scrape each book URL in ids; returns the directory saved for each.
 
@@ -135,36 +186,8 @@ def main(ids, savePath = FAMILYSEARCH_DIR, on_image=None, on_total=None):
         page = browser.new_page()
         sign_in(page)
         for id in ids:
-            group = open_image_group(page, id)
-            folder_name = page.locator("h1.textBaseCss_tt5gnaq > span:nth-child(1)").inner_text()
-            fullSavePath = book_dir(savePath, SerializeFolderName(folder_name))
-            images = item_images(group, page.url)
-            total = len(images)
-            print(f"Scraping {folder_name}: {total} images "
-                  f"(images {images[0][0]}-{images[-1][0]} of {len(group['imageApids'])})")
-            if on_total:
-                on_total(total)
-            restricted = 0
-            for number, apid in images:
-                # Named as the viewer's Download button names them: film number
-                # and the image's number in the whole group.
-                path = os.path.join(fullSavePath, f"{group['imageGroupNumber']}_{number:05d}.jpg")
-                try:
-                    download_image(page, apid, path)
-                except Restricted:
-                    restricted += 1
-                    print(f"Image {number} is restricted; skipping it")
-                    # Keep the page count to what can actually be downloaded.
-                    if on_total:
-                        on_total(total - restricted)
-                    continue
-                if on_image:
-                    on_image(path)
-            if restricted == total:
-                raise RuntimeError(f"All {total} images of {folder_name} are restricted")
-            skipped = f", skipped {restricted} restricted" if restricted else ""
-            print(f"Finished scraping {folder_name}{skipped}")
-            saved_dirs.append(fullSavePath)
+            directory, _, _ = download_book(page, id, savePath, on_image, on_total)
+            saved_dirs.append(directory)
     return saved_dirs
 
 if __name__ == '__main__':

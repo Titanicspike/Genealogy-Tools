@@ -148,6 +148,7 @@ a topic scopes the entire search to that topic's sources.
 | `GET` | `/viewer/{id}` | Page reader; `?focus_image_id=` opens a page, `?q=` (and `fuzzy`) highlights a search on it |
 | `GET` | `/api/pages/{id}` | One page as JSON: image URL, every engine's OCR text, TongGuOCR column layout |
 | `GET` | `/api/variants` | The variant strings a search for `?q=` matches (used by the reader's find box) |
+| `POST` | `/api/sources/import` | Queue OCR for a book already downloaded into `Scraping/` (used by `import_downloads.py`) |
 | `POST` | `/clear-database` | Wipe all pages, sources, and topics |
 
 Scraped and uploaded images are served through static mounts (`/images`, `/camoufox`,
@@ -282,6 +283,45 @@ python -m uvicorn main:app --port 8000
 
 Then open <http://127.0.0.1:8000>. The database and `uploads/` directory are created
 automatically on first start.
+
+## Downloading at a FamilySearch center
+
+Some FamilySearch books can only be opened from a FamilySearch center. To collect them
+on a laptop and OCR them later at home:
+
+**On the laptop.** Only the scraper is needed, not the web app, Docker, or a GPU:
+
+```bash
+pip install camoufox==0.4.11 python-dotenv==1.2.2
+python -m camoufox fetch          # do this at home; it downloads the browser
+```
+
+Copy your `.env` over, put the links in a text file (one per line, `#` for comments),
+and run:
+
+```bash
+python download_only.py links.txt --out E:\jiapu
+```
+
+Each book goes into its own folder under `--out`, and `manifest.json` there records
+which link went into which folder, how many images were saved, and how many were
+skipped as restricted. Re-running skips finished books and resumes a half-downloaded
+one at the first missing image, so a dropped connection or closed lid costs nothing.
+`--retry-failed` tries failed books again. If the session expires during a long day,
+it signs in again once. Try one book first, to check the center actually lets your
+laptop download the books you came for.
+
+**At home.** Start the web app, then point the importer at the folder with the manifest:
+
+```bash
+python import_downloads.py E:\jiapu --topic "Chen family"
+```
+
+It copies each finished book into `Scraping/FamilySearch/` (where the viewer serves
+images from), adds it to the library under its original FamilySearch link, and queues
+it for OCR, one book at a time. Progress shows in the source list as usual. Books
+already in the library are skipped, so it is safe to re-run. A failed imported book's
+**Retry** re-reads its folder (`sources.image_dir`) instead of going to FamilySearch.
 
 ## LLM integration (MCP)
 
