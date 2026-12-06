@@ -8,7 +8,8 @@ for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from starlette.background import BackgroundTask
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 import library
@@ -18,6 +19,8 @@ import os
 import json
 import shutil
 import uuid
+import tempfile
+import zipfile
 import asyncio
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -25,7 +28,7 @@ from typing import Literal
 from PIL import Image, ImageOps
 from database import init_db, get_db, clear_db, fail_interrupted_sources
 import ocr_engines
-from tasks import ocr_page, process_jiapu_source, process_uploaded_files, progress
+from tasks import PAGE_OCR_CONCURRENCY, ocr_page, process_jiapu_source, process_uploaded_files, progress
 import re
 from contextlib import asynccontextmanager
 
@@ -800,6 +803,7 @@ async def image_viewer(
             "request": request,
             "source": dict(source),
             "viewer_data": {
+                "sourceId": source_id,
                 "pages": pages,
                 "focusPageId": focus_image_id,
                 "query": query,
@@ -861,46 +865,172 @@ def save_rotated_image(original: Path, target: Path, direction: str):
         rotated.save(target, format="PNG")
 
 
+async def rotate_saved_page(db, page: dict, direction: str) -> Path:
+    """Save the page's image turned 90° and point the page at it, clearing its OCR text.
+
+    Raises 409 if the page's image changed since `page` was read. Returns the
+    new image's path; the caller re-reads the page with ocr_page.
+    """
+    original = Path(page["image_path"])
+    if not original.is_file():
+        raise HTTPException(404, "Page image is unavailable.")
+    directory = Path(UPLOAD_DIR, "rotations", str(page["source_id"]))
+    target = directory / f"{page['id']}-{uuid.uuid4().hex}.png"
+    try:
+        await asyncio.to_thread(save_rotated_image, original, target, direction)
+        cursor = await db.execute(
+            "UPDATE pages SET image_path=?, ocr_text=NULL, tongguocr_text=NULL, "
+            "tongguocr_layout=NULL, paddleocr_text=NULL WHERE id=? AND image_path=?",
+            (str(target), page["id"], page["image_path"]),
+        )
+        if not cursor.rowcount:
+            raise HTTPException(409, "This page has changed. Reload it before rotating.")
+        await db.commit()
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    if original.parent == directory:
+        original.unlink(missing_ok=True)
+    return target
+
+
+async def reindex_rotated_page(db, page_id: int, target: Path) -> bool:
+    """OCR a rotated page and save the text, unless the page was rotated again meanwhile."""
+    try:
+        results = await ocr_page(str(target))
+    except Exception as exc:
+        print(f"OCR failed for rotated page {page_id}: {exc}")
+        return False
+    await db.execute(
+        "UPDATE pages SET ocr_text=?, tongguocr_text=?, tongguocr_layout=?, paddleocr_text=? "
+        "WHERE id=? AND image_path=?", (*results, page_id, str(target)),
+    )
+    await db.commit()
+    return all(value is not None for value in results)
+
+
 @app.post("/api/pages/{page_id}/rotate")
 async def rotate_page(page_id: int, direction: Literal["left", "right"], image_url: str = Form(...)):
     page = await get_page(page_id)
     if page["image_url"] != image_url:
         raise HTTPException(409, "This page has changed. Reload it before rotating.")
-    original = Path(page["image_path"])
-    if not original.is_file():
-        raise HTTPException(404, "Page image is unavailable.")
-    directory = Path(UPLOAD_DIR, "rotations", str(page["source_id"]))
-    target = directory / f"{page_id}-{uuid.uuid4().hex}.png"
     db = await get_db()
     try:
-        try:
-            await asyncio.to_thread(save_rotated_image, original, target, direction)
-            cursor = await db.execute(
-                "UPDATE pages SET image_path=?, ocr_text=NULL, tongguocr_text=NULL, "
-                "tongguocr_layout=NULL, paddleocr_text=NULL WHERE id=? AND image_path=?",
-                (str(target), page_id, page["image_path"]),
-            )
-            if not cursor.rowcount:
-                raise HTTPException(409, "This page has changed. Reload it before rotating.")
-            await db.commit()
-        except Exception:
-            target.unlink(missing_ok=True)
-            raise
-        if original.parent == directory:
-            original.unlink(missing_ok=True)
-        try:
-            results = await ocr_page(str(target))
-        except Exception as exc:
-            print(f"OCR failed for rotated page {page_id}: {exc}")
-            return {"indexed": False}
-        await db.execute(
-            "UPDATE pages SET ocr_text=?, tongguocr_text=?, tongguocr_layout=?, paddleocr_text=? "
-            "WHERE id=? AND image_path=?", (*results, page_id, str(target)),
-        )
-        await db.commit()
-        return {"indexed": all(value is not None for value in results)}
+        target = await rotate_saved_page(db, page, direction)
+        return {"indexed": await reindex_rotated_page(db, page_id, target)}
     finally:
         await db.close()
+
+
+class PageRef(BaseModel):
+    id: int
+    image_url: str
+
+
+class BulkRotateInput(BaseModel):
+    direction: Literal["left", "right"]
+    pages: list[PageRef]
+
+
+async def reindex_rotated_pages(rotated: list[tuple[int, Path]]):
+    """Background re-read of pages rotated together, a few at a time."""
+    slots = asyncio.Semaphore(PAGE_OCR_CONCURRENCY)
+
+    async def one(page_id, target):
+        async with slots:
+            db = await get_db()
+            try:
+                await reindex_rotated_page(db, page_id, target)
+            finally:
+                await db.close()
+
+    await asyncio.gather(*(one(page_id, target) for page_id, target in rotated))
+
+
+@app.post("/api/sources/{source_id}/pages/rotate")
+async def rotate_pages(source_id: int, body: BulkRotateInput, background_tasks: BackgroundTasks):
+    """Rotate several pages of one source; their OCR is redone in the background.
+
+    Each page is rotated on its own: one that fails (changed since the viewer
+    loaded it, image missing) is reported in "failed" and the rest still turn.
+    """
+    if not body.pages:
+        raise HTTPException(422, "No pages selected.")
+    done, failed, rotated = [], [], []
+    db = await get_db()
+    try:
+        for ref in body.pages:
+            try:
+                page = await get_page(ref.id)
+                if page["source_id"] != source_id:
+                    raise HTTPException(404, "Page not found")
+                if page["image_url"] != ref.image_url:
+                    raise HTTPException(409, "This page has changed. Reload it before rotating.")
+                target = await rotate_saved_page(db, page, body.direction)
+            except HTTPException as exc:
+                failed.append({"id": ref.id, "error": exc.detail})
+                continue
+            except Exception as exc:
+                failed.append({"id": ref.id, "error": str(exc) or type(exc).__name__})
+                continue
+            rotated.append((ref.id, target))
+            done.append({"id": ref.id, "image_url": get_image_url(str(target))})
+    finally:
+        await db.close()
+    if rotated:
+        background_tasks.add_task(reindex_rotated_pages, rotated)
+    return {"rotated": done, "failed": failed}
+
+
+def write_pages_zip(zip_path: Path, entries: list[tuple[Path, str]]):
+    # Scans are already compressed; storing them is as small and much faster.
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as archive:
+        for path, name in entries:
+            archive.write(path, name)
+
+
+@app.post("/api/sources/{source_id}/pages/download")
+async def download_pages(source_id: int, page_ids: list[int] = Form(...)):
+    """A zip of the chosen pages' images, named by page number in the source."""
+    db = await get_db()
+    try:
+        cursor = await db.execute("SELECT title, url FROM sources WHERE id = ?", (source_id,))
+        source = await cursor.fetchone()
+        if not source:
+            raise HTTPException(404, "Source not found")
+        cursor = await db.execute(
+            "SELECT id, image_path FROM pages WHERE source_id = ? ORDER BY id ASC", (source_id,)
+        )
+        rows = await cursor.fetchall()
+    finally:
+        await db.close()
+    wanted = set(page_ids)
+    width = max(3, len(str(len(rows))))
+    entries = []
+    for number, row in enumerate(rows, 1):
+        path = Path(row["image_path"] or "")
+        if row["id"] in wanted and path.is_file():
+            entries.append((path, f"page-{number:0{width}d}{path.suffix.lower()}"))
+    if not entries:
+        raise HTTPException(404, "None of the selected page images are available.")
+
+    # Untitled uploads are named after their file ("upload://家譜.pdf").
+    label = source["title"] or Path((source["url"] or "").rstrip("/").rsplit("/", 1)[-1]).stem
+    name = re.sub(r'[\\/:*?"<>|\s]+', "_", label).strip("_.") or f"source-{source_id}"
+    handle, zip_name = tempfile.mkstemp(suffix=".zip")
+    os.close(handle)
+    zip_path = Path(zip_name)
+    try:
+        await asyncio.to_thread(write_pages_zip, zip_path, entries)
+    except Exception:
+        zip_path.unlink(missing_ok=True)
+        raise
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        filename=f"{name}-pages.zip",
+        background=BackgroundTask(zip_path.unlink, missing_ok=True),
+    )
 
 
 @app.post("/clear-database")

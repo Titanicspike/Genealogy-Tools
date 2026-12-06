@@ -34,6 +34,7 @@
         .col-item.hover { background: #eef2ff; }
         .col-item.selected { background: #e0e7ff; box-shadow: inset 3px 0 0 #4f46e5; }
         .thumb.current { outline: 3px solid #4f46e5; outline-offset: -3px; }
+        .grid-cell.picked .thumb { box-shadow: 0 0 0 3px #f59e0b; }
         #tooltip { pointer-events: none; }
         .tab.active { color: #4338ca; border-color: #4f46e5; }
         kbd { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 5px; border: 1px solid #cbd5e1; border-bottom-width: 2px; border-radius: 4px; background: #f8fafc; color: #475569; }
@@ -158,8 +159,29 @@
         </section>
 
         <!-- All-pages grid -->
-        <div id="grid" class="hidden absolute inset-0 z-10 bg-slate-100 overflow-y-auto p-4">
-            <div id="grid-items" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3"></div>
+        <div id="grid" class="hidden absolute inset-0 z-10 bg-slate-100 overflow-y-auto">
+            <div class="sticky top-0 z-10 bg-slate-100/95 backdrop-blur border-b border-slate-200 px-4 py-2 flex items-center gap-2 flex-wrap text-sm">
+                <label class="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                    <input id="select-all" type="checkbox" class="rounded text-indigo-600"> Select all
+                </label>
+                <span id="selection-count" class="text-slate-500"></span>
+                <button id="clear-selection" class="hidden text-indigo-600 hover:text-indigo-800 text-xs font-medium">Clear</button>
+                <span class="flex-1"></span>
+                <span id="bulk-status" role="status" class="text-xs text-slate-600"></span>
+                <button id="bulk-download" disabled class="flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed" title="Download the selected pages as a zip">
+                    <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+                    Download
+                </button>
+                <button data-bulk-rotate="left" disabled class="flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed" title="Rotate the selected pages 90° counterclockwise">
+                    <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 1 7"/></svg>
+                    Rotate left
+                </button>
+                <button data-bulk-rotate="right" disabled class="flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed" title="Rotate the selected pages 90° clockwise">
+                    <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v6h-6m5.5 0a8.5 8.5 0 1 0-1 7"/></svg>
+                    Rotate right
+                </button>
+            </div>
+            <div id="grid-items" class="p-4 gridgrid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3"></div>
         </div>
     </div>
 
@@ -244,8 +266,115 @@
         }
         pages.forEach((p, i) => {
             $('thumbs').appendChild(makeThumb(p, i, ''));
-            $('grid-items').appendChild(makeThumb(p, i, ''));
+            const cell = document.createElement('div');
+            cell.className = 'grid-cell relative';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.className = 'pick absolute top-1.5 left-1.5 h-5 w-5 rounded text-amber-500 shadow cursor-pointer';
+            box.setAttribute('aria-label', `Select page ${i + 1}`);
+            box.addEventListener('click', (e) => pickPage(i, box.checked, e.shiftKey));
+            cell.append(makeThumb(p, i, ''), box);
+            $('grid-items').appendChild(cell);
         });
+
+        // ---------- Selecting pages in the grid ----------
+        const picked = new Set();   // page indexes
+        let lastPicked = null;
+        let bulkBusy = false;
+        const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+        function pickPage(i, on, range) {
+            const [from, to] = range && lastPicked !== null ? [Math.min(lastPicked, i), Math.max(lastPicked, i)] : [i, i];
+            for (let k = from; k <= to; k++) on ? picked.add(k) : picked.delete(k);
+            lastPicked = i;
+            renderPicked();
+        }
+
+        function renderPicked() {
+            document.querySelectorAll('#grid-items .grid-cell').forEach((cell, k) => {
+                cell.classList.toggle('picked', picked.has(k));
+                cell.querySelector('.pick').checked = picked.has(k);
+            });
+            const n = picked.size;
+            $('selection-count').textContent = n
+                ? `${n} of ${plural(pages.length, 'page')} selected`
+                : 'Tick pages to select them · Shift-click selects a range';
+            $('clear-selection').classList.toggle('hidden', !n);
+            $('select-all').checked = n > 0 && n === pages.length;
+            $('select-all').indeterminate = n > 0 && n < pages.length;
+            $('bulk-download').disabled = !n || bulkBusy;
+            document.querySelectorAll('[data-bulk-rotate]').forEach((b) => b.disabled = !n || bulkBusy);
+        }
+
+        $('select-all').addEventListener('change', (e) => {
+            picked.clear();
+            if (e.target.checked) pages.forEach((_, k) => picked.add(k));
+            lastPicked = null;
+            renderPicked();
+        });
+        $('clear-selection').addEventListener('click', () => { picked.clear(); lastPicked = null; renderPicked(); });
+
+        const pickedIndexes = () => [...picked].sort((a, b) => a - b);
+
+        $('bulk-download').addEventListener('click', () => {
+            // A real form post, so the browser saves the zip as a download.
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = `/api/sources/${data.sourceId}/pages/download`;
+            form.hidden = true;
+            for (const k of pickedIndexes()) {
+                const input = document.createElement('input');
+                input.name = 'page_ids';
+                input.value = pages[k].id;
+                form.appendChild(input);
+            }
+            document.body.appendChild(form);
+            form.submit();
+            form.remove();
+        });
+
+        document.querySelectorAll('[data-bulk-rotate]').forEach((button) => button.addEventListener('click', async () => {
+            const direction = button.dataset.bulkRotate;
+            const chosen = pickedIndexes();
+            if (!chosen.length || !confirm(`Rotate ${plural(chosen.length, 'page')} 90° ${direction}, save them, and re-index their text?`)) return;
+            bulkBusy = true;
+            renderPicked();
+            chosen.forEach((k) => rotating.add(pages[k].id));
+            updateImageActions(pages[state.index]);
+            $('bulk-status').textContent = `Rotating ${plural(chosen.length, 'page')}…`;
+            try {
+                const response = await fetch(`/api/sources/${data.sourceId}/pages/rotate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ direction, pages: chosen.map((k) => ({ id: pages[k].id, image_url: pages[k].image_url })) }),
+                });
+                if (!response.ok) throw new Error((await response.json()).detail || 'Rotation failed.');
+                const result = await response.json();
+                const indexOf = new Map(pages.map((p, k) => [p.id, k]));
+                for (const r of result.rotated) {
+                    const k = indexOf.get(r.id);
+                    pages[k].image_url = r.image_url;
+                    pageCache.delete(r.id);
+                    rotationStatus.set(r.id, 'Rotated. Re-indexing in the background…');
+                    document.querySelectorAll(`.thumb[data-index="${k}"] img`).forEach((t) => t.src = r.image_url);
+                }
+                for (const f of result.failed) rotationStatus.set(f.id, f.error);
+                let msg = `Rotated ${plural(result.rotated.length, 'page')}; their text is re-indexing in the background.`;
+                if (result.failed.length) {
+                    msg += ` ${result.failed.length} failed: ` + result.failed.map((f) => `page ${indexOf.get(f.id) + 1} (${f.error})`).join(', ');
+                }
+                $('bulk-status').textContent = msg;
+            } catch (error) {
+                $('bulk-status').textContent = error.message;
+            } finally {
+                chosen.forEach((k) => rotating.delete(pages[k].id));
+                bulkBusy = false;
+                renderPicked();
+                if (chosen.includes(state.index)) goTo(state.index);
+                else updateImageActions(pages[state.index]);
+            }
+        }));
+        renderPicked();
 
         function showGrid() {
             $('grid').classList.remove('hidden');
