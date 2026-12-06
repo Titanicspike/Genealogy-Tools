@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import aiosqlite
-import opencc
+from opencc_pyo3 import OpenCC
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DB_PATH = PROJECT_ROOT / os.getenv("GENEALOGY_DB_PATH", "jiapu.db")
@@ -26,8 +26,8 @@ async def reader():
 
 
 # Initialize opencc converters
-s2t = opencc.OpenCC('s2t')
-t2s = opencc.OpenCC('t2s')
+s2t = OpenCC('s2t')
+t2s = OpenCC('t2s')
 
 SIMILAR_CHARACTERS_PATH = PROJECT_ROOT / "similarCharacters.json"
 MAX_FUZZY_OPTIONS_PER_CHAR = 6

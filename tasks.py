@@ -6,7 +6,7 @@ import traceback
 import requests
 import base64
 import re
-import fitz
+import pymupdf
 from PIL import Image
 from HunyuanOCR.HunyuanOCR import extractText
 from TongGuOCR import TongGuOCR
@@ -234,9 +234,9 @@ def render_pdf_pages(pdf_path: str, output_dir: str) -> list[str]:
     """Render each PDF page at a readable resolution for the vision OCR model."""
     os.makedirs(output_dir, exist_ok=True)
     rendered_pages = []
-    with fitz.open(pdf_path) as document:
+    with pymupdf.open(pdf_path) as document:
         for page_number, page in enumerate(document, start=1):
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
             output_path = os.path.join(output_dir, f"page_{page_number:04d}.png")
             pixmap.save(output_path)
             rendered_pages.append(output_path)

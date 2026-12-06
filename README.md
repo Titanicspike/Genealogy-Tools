@@ -170,7 +170,7 @@ normal page text.
 
 ### Prerequisites
 
-- **Python 3.12** (developed on 3.12.10).
+- **Python 3.12 or newer** (developed on 3.12.10; the pinned packages all ship Python 3.15 wheels).
 - **NVIDIA GPU + Docker** with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
   for the OCR server. The compose file requests all GPUs and 85% of VRAM. You can run the
   web app, scrapers, and search without this, but OCR of new pages will fail.
@@ -292,7 +292,7 @@ on a laptop and OCR them later at home:
 **On the laptop.** Only the scraper is needed, not the web app, Docker, or a GPU:
 
 ```bash
-pip install camoufox==0.4.11 python-dotenv==1.2.2
+pip install camoufox==0.5.9 python-dotenv==1.2.4
 python -m camoufox fetch          # do this at home; it downloads the browser
 ```
 
