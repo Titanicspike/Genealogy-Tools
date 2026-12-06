@@ -13,7 +13,7 @@ openai==3.65.0
 pillow==13.0.0
 
 # PDF page rasterization for uploads
-pymupdf==2.2
+pymupdf==1.28.2
 
 # Scrapers
 python-dotenv==1.2.4
