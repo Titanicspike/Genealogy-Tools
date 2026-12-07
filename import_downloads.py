@@ -90,9 +90,12 @@ def main():
 
     if not args.dry_run:
         try:
-            requests.get(args.server, timeout=10)
-        except requests.RequestException:
+            routes = requests.get(f"{args.server}/openapi.json", timeout=10).json()["paths"]
+        except (requests.RequestException, ValueError, KeyError):
             sys.exit(f"The web app isn't answering at {args.server}. Start it first.")
+        if "/api/sources/import" not in routes:
+            sys.exit(f"The web app at {args.server} is running code from before importing was added. "
+                     "Restart it, then run this again.")
 
     queued = skipped = failed = 0
     for url, book in books.items():

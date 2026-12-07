@@ -289,10 +289,11 @@ automatically on first start.
 Some FamilySearch books can only be opened from a FamilySearch center. To collect them
 on a laptop and OCR them later at home:
 
-**On the laptop.** Only the scraper is needed, not the web app, Docker, or a GPU:
+**On the laptop.** Only the scraper is needed, not the web app, Docker, or a GPU. Use Python 3.12 or 3.13:
+Camoufox fails on 3.15 with `Incomplete Base85 group`.
 
 ```bash
-pip install camoufox==0.5.9 python-dotenv==1.2.4
+pip install camoufox==0.5.9 playwright==1.58.0 python-dotenv==1.2.4
 python -m camoufox fetch          # do this at home; it downloads the browser
 ```
 

@@ -167,12 +167,23 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
 
+    # Camoufox's fingerprint generator (fpgen) decodes one-character Base85
+    # strings, which Python 3.15's stricter base64.b85decode rejects with
+    # "Incomplete Base85 group" before the browser even opens.
+    if sys.version_info >= (3, 15):
+        sys.exit("Camoufox doesn't work on Python 3.15 yet. Make the venv with Python 3.12 "
+                 "or 3.13 (py install 3.12, then py -3.12 -m venv .venv).")
+    out_dir = os.path.abspath(args.out)
+    drive = os.path.splitdrive(out_dir)[0]
+    if drive and not os.path.exists(drive + os.sep):
+        sys.exit(f"There's no {drive} drive. Plug in the USB drive, or check its letter in File Explorer.")
+
     links = read_links(args.links)
     if not links:
         sys.exit(f"No links in {args.links}")
     from Scraping.center_proxy import CenterProxyError
     try:
-        books = download_all(links, os.path.abspath(args.out), args.retry_failed, args.center)
+        books = download_all(links, out_dir, args.retry_failed, args.center)
     except CenterProxyError as e:  # e.g. not on a center's network
         sys.exit(f"--center: {e}")
     print_summary(books, links)

@@ -35,6 +35,10 @@
         .col-item.selected { background: #e0e7ff; box-shadow: inset 3px 0 0 #4f46e5; }
         .thumb.current { outline: 3px solid #4f46e5; outline-offset: -3px; }
         .grid-cell.picked .thumb { box-shadow: 0 0 0 3px #f59e0b; }
+        /* All-pages grid: as many columns as fit at the chosen tile width. */
+        #grid-items { --tile: 180px; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(var(--tile), 100%), 1fr)); }
+        #grid-items .thumb img { object-fit: contain; }
+        #tile-sizes button.active { background: #4f46e5; color: white; }
         #tooltip { pointer-events: none; }
         .tab.active { color: #4338ca; border-color: #4f46e5; }
         kbd { font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 5px; border: 1px solid #cbd5e1; border-bottom-width: 2px; border-radius: 4px; background: #f8fafc; color: #475569; }
@@ -167,6 +171,12 @@
                 <span id="selection-count" class="text-slate-500"></span>
                 <button id="clear-selection" class="hidden text-indigo-600 hover:text-indigo-800 text-xs font-medium">Clear</button>
                 <span class="flex-1"></span>
+                <div id="tile-sizes" role="group" aria-label="Page size" class="flex items-center rounded border border-slate-300 bg-white overflow-hidden text-xs" title="Page size (- / + keys)">
+                    <button data-tile-size="small" class="px-2 py-1 hover:bg-slate-50">Small</button>
+                    <button data-tile-size="medium" class="px-2 py-1 border-l border-slate-300 hover:bg-slate-50">Medium</button>
+                    <button data-tile-size="large" class="px-2 py-1 border-l border-slate-300 hover:bg-slate-50">Large</button>
+                    <button data-tile-size="huge" class="px-2 py-1 border-l border-slate-300 hover:bg-slate-50">Huge</button>
+                </div>
                 <span id="bulk-status" role="status" class="text-xs text-slate-600"></span>
                 <button id="bulk-download" disabled class="flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed" title="Download the selected pages as a zip">
                     <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
@@ -181,7 +191,7 @@
                     Rotate right
                 </button>
             </div>
-            <div id="grid-items" class="p-4 gridgrid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3"></div>
+            <div id="grid-items" class="p-4"></div>
         </div>
     </div>
 
@@ -382,6 +392,26 @@
             if (current) current.scrollIntoView({ block: 'center' });
         }
         function hideGrid() { $('grid').classList.add('hidden'); }
+
+        const TILE_SIZES = { small: 120, medium: 180, large: 280, huge: 420 };
+        const TILE_ORDER = Object.keys(TILE_SIZES);
+        let tileSize = 'medium';
+        try { if (TILE_SIZES[localStorage.getItem('viewer.tileSize')]) tileSize = localStorage.getItem('viewer.tileSize'); } catch (_) {}
+        function setTileSize(size) {
+            tileSize = size;
+            try { localStorage.setItem('viewer.tileSize', size); } catch (_) {}
+            $('grid-items').style.setProperty('--tile', TILE_SIZES[size] + 'px');
+            document.querySelectorAll('[data-tile-size]').forEach((b) => {
+                b.classList.toggle('active', b.dataset.tileSize === size);
+                b.setAttribute('aria-pressed', b.dataset.tileSize === size);
+            });
+        }
+        function stepTileSize(delta) {
+            const k = Math.max(0, Math.min(TILE_ORDER.length - 1, TILE_ORDER.indexOf(tileSize) + delta));
+            setTileSize(TILE_ORDER[k]);
+        }
+        document.querySelectorAll('[data-tile-size]').forEach((b) => b.addEventListener('click', () => setTileSize(b.dataset.tileSize)));
+        setTileSize(tileSize);
         $('grid-toggle').addEventListener('click', () => $('grid').classList.contains('hidden') ? showGrid() : hideGrid());
 
         // ---------- Navigation ----------
@@ -1126,6 +1156,12 @@
         document.addEventListener('keydown', (e) => {
             if (e.target.closest?.('input, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
             const cx = stage.clientWidth / 2, cy = stage.clientHeight / 2;
+            const gridOpen = !$('grid').classList.contains('hidden');
+            if (gridOpen && ['+', '=', '-', '_'].includes(e.key)) {
+                stepTileSize(e.key === '+' || e.key === '=' ? 1 : -1);
+                e.preventDefault();
+                return;
+            }
             switch (e.key) {
                 case 'ArrowLeft': goTo(state.index - 1); break;
                 case 'ArrowRight': goTo(state.index + 1); break;
