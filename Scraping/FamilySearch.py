@@ -6,9 +6,17 @@ one request as it loads, and its Download button just fetches
 instead of clicking through the viewer, this signs in, opens the book's link
 once to capture that list, and requests each image directly through the same
 browser session.
+
+Links come in two kinds, each with its own list request. Image-group links
+(?groupId=...) load /records/images/orchestration. Film links (a film image's
+ark, often ?i=<index>) load /search/filmdatainfo/film-data, which lists every
+image of the microfilm; a film can hold several catalogued books, but
+FamilySearch doesn't say which images belong to which, so the whole film is
+downloaded.
 """
 
 from camoufox.sync_api import Camoufox
+import re
 import time
 import os
 from urllib.parse import urlparse, parse_qs
@@ -19,6 +27,13 @@ from Scraping.paths import FAMILYSEARCH_DIR, book_dir
 
 # The viewer requests the image group's details (image IDs, items, titles) here.
 ORCHESTRATION_PATH = "/records/images/orchestration"
+# For a film link, the viewer requests the film's image list and catalog entries here.
+FILM_DATA_PATH = "/search/filmdatainfo/film-data"
+# Once a film's list arrives, how long to keep waiting in case an image
+# group's list (which names the linked book's own images) follows.
+FILM_DATA_GRACE_S = 3
+# A film's image, as film-data lists it: .../ark:/61903/<apid>/image.xml
+FILM_IMAGE_ARK = re.compile(r"/ark:/61903/([^/?#]+)")
 # The full-size image, as the viewer's Download button fetches it.
 IMAGE_URL = "https://sg30p0.familysearch.org/service/records/storage/deepzoomcloud/dz/v1/apid:{apid}/$dist"
 # How long to wait for the viewer to fetch the image list after opening a link.
@@ -38,31 +53,64 @@ class SignedOut(RuntimeError):
     """FamilySearch says the session isn't signed in (HTTP 401)."""
 
 
+def film_group(film):
+    """A film-data response as an image group: every image of the film, its
+    film number, and the title of the catalogued book the link was for."""
+    apids = []
+    for image in film.get("images") or []:
+        match = FILM_IMAGE_ARK.search(image)
+        if match:
+            apids.append(match.group(1))
+    if not apids or not film.get("dgsNum"):
+        return None
+    titles = [(c.get("data") or {}).get("title") for c in film.get("catalogs") or []]
+    titles = [t.strip().rstrip(":;/ ").strip() for t in titles if isinstance(t, str) and t.strip()]
+    return {
+        "imageApids": apids,
+        "imageGroupNumber": film["dgsNum"],
+        "title": titles[0] if titles else None,
+        "filmBooks": len(titles),
+    }
+
+
 def open_image_group(page, url):
-    """Open a book's link and return the image group the viewer loads for it."""
+    """Open a book's link and return the image group the viewer loads for it.
+
+    An image group's own list wins over a film's, as it can name the linked
+    book's images within the film.
+    """
     responses = []
     def collect(response):
-        if ORCHESTRATION_PATH in response.url:
+        if ORCHESTRATION_PATH in response.url or FILM_DATA_PATH in response.url:
             responses.append(response)
     page.on("response", collect)
     try:
         page.goto(url)
         deadline = time.monotonic() + IMAGE_LIST_TIMEOUT_S
         seen = 0
+        film = None
         while time.monotonic() < deadline:
             # wait_for_timeout, not time.sleep, so the response events are delivered.
             page.wait_for_timeout(500)
             for response in responses[seen:]:
                 seen += 1
                 try:
-                    group = (response.json().get("data") or {}).get("group")
+                    body = response.json()
                 except Exception:
                     continue
+                if FILM_DATA_PATH in response.url:
+                    if film is None and (film := film_group(body)):
+                        deadline = min(deadline, time.monotonic() + FILM_DATA_GRACE_S)
+                    continue
+                group = (body.get("data") or {}).get("group")
                 if group and group.get("imageApids"):
                     return group
+        if film:
+            return film
     finally:
         page.remove_listener("response", collect)
-    raise RuntimeError(f"FamilySearch's viewer didn't load the image list within {IMAGE_LIST_TIMEOUT_S}s")
+    raise RuntimeError(f"FamilySearch's viewer didn't load the image list within {IMAGE_LIST_TIMEOUT_S}s"
+                       " (if the viewer says the images are restricted, see download_only.py --center)")
 
 
 def item_images(group, page_url):
@@ -143,12 +191,19 @@ def download_book(page, url, savePath=FAMILYSEARCH_DIR, on_image=None, on_total=
     on_image and on_total are as for main().
     """
     group = open_image_group(page, url)
-    folder_name = page.locator("h1.textBaseCss_tt5gnaq > span:nth-child(1)").inner_text()
+    if group.get("filmBooks") is not None:
+        # A film link: name the folder after the linked book and its film,
+        # as the film may hold other books too.
+        folder_name = f"{group['title'] or 'Film'} (film {group['imageGroupNumber']})"
+    else:
+        folder_name = page.locator("h1.textBaseCss_tt5gnaq > span:nth-child(1)").inner_text()
     fullSavePath = book_dir(savePath, SerializeFolderName(folder_name))
     images = item_images(group, page.url)
     total = len(images)
     print(f"Scraping {folder_name}: {total} images "
           f"(images {images[0][0]}-{images[-1][0]} of {len(group['imageApids'])})")
+    if (group.get("filmBooks") or 0) > 1:
+        print(f"The film holds {group['filmBooks']} catalogued books; downloading the whole film")
     if on_total:
         on_total(total)
     restricted = 0

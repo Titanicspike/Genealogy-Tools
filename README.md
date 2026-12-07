@@ -311,6 +311,27 @@ one at the first missing image, so a dropped connection or closed lid costs noth
 it signs in again once. Try one book first, to check the center actually lets your
 laptop download the books you came for.
 
+**Center-only images need `--center`.** Being on the center's Wi-Fi isn't enough:
+FamilySearch shows center-only images only to requests that come through the center's
+proxy, which the center's "FamilySearch Center Premium Content" browser extension
+normally sets up. The scraper's browser can't load that extension, so `--center` does
+the same job: it gets a proxy token from the center's token server (which only answers
+on the center's network) and sends FamilySearch traffic through the center proxy.
+
+```bash
+python download_only.py links.txt --out E:\jiapu --center
+```
+
+It needs `FHC_MACHINE_ID` in `.env`: the device ID the extension registered for this
+laptop. To find it, install the extension in Chrome once at the center, then open
+`chrome://extensions`, turn on Developer mode, click the extension's *service worker*
+link, and run `chrome.storage.local.get("machine-id", console.log)` in its console.
+
+Links to a single film image, like `.../ark:/61903/3:1:XXXX?i=200`, download the whole
+microfilm. A film often holds several catalogued books, and FamilySearch doesn't say
+which images belong to which, so the folder is named after the linked book plus its film
+number, and the script says when the film holds more than one book.
+
 **At home.** Start the web app, then point the importer at the folder with the manifest:
 
 ```bash

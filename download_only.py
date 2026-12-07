@@ -12,12 +12,19 @@ book picks up at the first image it doesn't have yet.
 Needs only camoufox and python-dotenv (plus `python -m camoufox fetch` once),
 and a .env with FAMILYSEARCH_USERNAME and FAMILYSEARCH_PASSWORD.
 
+Being on a center's network isn't enough for center-only images: FamilySearch
+wants them requested through the center's proxy, which the center's browser
+extension normally does. --center does that for the scraper's browser (see
+Scraping/center_proxy.py); it needs FHC_MACHINE_ID in .env as well.
+
     python download_only.py links.txt                 # into Scraping/FamilySearch
     python download_only.py links.txt --out E:\\jiapu  # straight onto a USB drive
     python download_only.py links.txt --retry-failed  # also redo failed books
+    python download_only.py links.txt --center        # center-only images, at a center
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -61,8 +68,22 @@ def save_manifest(path: str, manifest: dict):
     os.replace(partial, path)
 
 
-def download_all(links: list[str], out_dir: str, retry_failed: bool = False):
+def open_browser(stack: contextlib.ExitStack, center: bool):
+    """A Camoufox browser, sending the center's domains through its proxy if center."""
     from camoufox.sync_api import Camoufox
+
+    if not center:
+        return stack.enter_context(Camoufox())
+    from Scraping.center_proxy import CenterProxy
+    from Scraping.credentials import require
+
+    proxy = stack.enter_context(CenterProxy(require("FHC_MACHINE_ID")))
+    # Camoufox warns that a proxy's location may not match the browser's; the
+    # proxy here only carries the center's sites, from the center's own area.
+    return stack.enter_context(Camoufox(proxy={"server": proxy.server}, i_know_what_im_doing=True))
+
+
+def download_all(links: list[str], out_dir: str, retry_failed: bool = False, center: bool = False):
 
     os.makedirs(out_dir, exist_ok=True)
     manifest_path = os.path.join(out_dir, MANIFEST_NAME)
@@ -80,7 +101,8 @@ def download_all(links: list[str], out_dir: str, retry_failed: bool = False):
     if not todo:
         return books
 
-    with Camoufox() as browser:
+    with contextlib.ExitStack() as stack:
+        browser = open_browser(stack, center)
         page = browser.new_page()
         FamilySearch.sign_in(page)
         for i, url in enumerate(todo, 1):
@@ -137,6 +159,8 @@ def main():
     parser.add_argument("--out", default=FAMILYSEARCH_DIR,
                         help=f"folder to save books and manifest.json in (default {FAMILYSEARCH_DIR})")
     parser.add_argument("--retry-failed", action="store_true", help="also try books that failed before")
+    parser.add_argument("--center", action="store_true",
+                        help="at a FamilySearch center: go through the center's proxy for center-only images")
     args = parser.parse_args()
 
     for stream in (sys.stdout, sys.stderr):
@@ -146,7 +170,11 @@ def main():
     links = read_links(args.links)
     if not links:
         sys.exit(f"No links in {args.links}")
-    books = download_all(links, os.path.abspath(args.out), args.retry_failed)
+    from Scraping.center_proxy import CenterProxyError
+    try:
+        books = download_all(links, os.path.abspath(args.out), args.retry_failed, args.center)
+    except CenterProxyError as e:  # e.g. not on a center's network
+        sys.exit(f"--center: {e}")
     print_summary(books, links)
 
 
