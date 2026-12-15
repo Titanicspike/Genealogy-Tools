@@ -5,7 +5,7 @@
         <div class="flex justify-between items-start">
             <div class="flex flex-col overflow-hidden mr-4">
                 {% if source.category == 'Upload' %}
-                <a href="/viewer/{{ source.id }}" class="text-sm font-semibold text-indigo-700 hover:text-indigo-900 hover:underline truncate" title="{{ source.url }}">{{ source.url[9:] }}</a>
+                <a href="/viewer/{{ source.id }}" class="text-sm font-semibold text-indigo-700 hover:text-indigo-900 hover:underline truncate" title="{{ source.url }}">{{ source.title or source.url[9:] }}</a>
                 {% elif source.title %}
                 <a href="/viewer/{{ source.id }}" class="text-sm font-semibold text-indigo-700 hover:text-indigo-900 hover:underline truncate" title="{{ source.title }}">{{ source.title }}</a>
                 {% else %}
@@ -74,6 +74,14 @@
                     {{ source.status }}
                 </span>
                 {% endif %}
+
+                <button type="button"
+                        class="text-xs font-medium text-indigo-700 hover:text-indigo-900"
+                        data-source-id="{{ source.id }}"
+                        data-title="{{ source.title or (source.url[9:] if source.category == 'Upload' else source.url) }}"
+                        onclick="renameSource(this, () => htmx.trigger('#source-list', 'refresh'))">
+                    Rename
+                </button>
 
                 {# Same filter hand-off as the topic select, so the list keeps its filter. #}
                 <button type="button"

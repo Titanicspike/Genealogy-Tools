@@ -200,6 +200,12 @@ async def set_source_topic(source_id: int, topic_id: int | None = None):
     return await api("POST", f"/api/sources/{source_id}/topic", dict(topic_id=topic_id))
 
 
+@mcp.tool()
+async def rename_source(source_id: int, title: str):
+    """Change the title a source is shown under."""
+    return await api("POST", f"/api/sources/{source_id}/title", dict(title=title))
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     mcp.run()

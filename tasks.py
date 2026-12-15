@@ -376,7 +376,10 @@ async def set_source_status(source_id: int, status: str, title: str | None = Non
     try:
         if title:
             await db.execute(
-                "UPDATE sources SET status = ?, title = ? WHERE id = ?", (status, title, source_id)
+                # A title the user typed in wins over the scraped one.
+                "UPDATE sources SET status = ?, title = CASE WHEN title_edited THEN title ELSE ? END"
+                " WHERE id = ?",
+                (status, title, source_id),
             )
         else:
             await db.execute("UPDATE sources SET status = ? WHERE id = ?", (status, source_id))

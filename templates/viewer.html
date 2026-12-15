@@ -46,6 +46,7 @@
 </head>
 <body class="h-screen flex flex-col overflow-hidden bg-slate-100 text-slate-800 antialiased">
 {% if source %}
+    {% include "partials/rename_script.html" %}
     <script type="application/json" id="viewer-data">{{ viewer_data|tojson }}</script>
 
     <!-- Header -->
@@ -55,10 +56,18 @@
                 <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>
             </a>
             <div class="min-w-0 flex-1">
-                <h1 class="text-lg font-bold tracking-tight truncate">{{ source.title if source.title else source.url }}</h1>
+                {% set name = source.title or (source.url[9:] if source.category == 'Upload' else source.url) %}
+                <h1 id="source-title" class="text-lg font-bold tracking-tight truncate">{{ name }}</h1>
                 <div class="text-indigo-200 text-xs flex gap-2 items-center">
                     <span class="font-medium">{{ source.category }}</span>
                     {% if source.category != 'Upload' %}<a href="{{ source.url }}" target="_blank" class="underline hover:text-white">Original source ↗</a>{% endif %}
+                    <button type="button" class="underline hover:text-white"
+                            data-source-id="{{ source.id }}" data-title="{{ name }}"
+                            onclick="renameSource(this, (title) => {
+                                this.dataset.title = title;
+                                document.getElementById('source-title').textContent = title;
+                                document.title = `${title} - Jiapu Source Manager`;
+                            })">Rename</button>
                 </div>
             </div>
             {% if viewer_data.pages %}

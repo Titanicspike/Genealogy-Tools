@@ -48,7 +48,7 @@
                     {% endif %}
                 </td>
                 <td class="px-4 py-3 max-w-[360px]">
-                    {% set name = source.url[9:] if source.category == 'Upload' else (source.title or source.url) %}
+                    {% set name = source.title or (source.url[9:] if source.category == 'Upload' else source.url) %}
                     {% if source.page_count %}
                     <a href="/viewer/{{ source.id }}" class="block font-semibold text-indigo-700 hover:text-indigo-900 hover:underline truncate" title="{{ name }}">{{ name }}</a>
                     {% else %}
@@ -116,6 +116,9 @@
                                 hx-post="/sources/{{ source.id }}/retry" hx-swap="none"
                                 hx-on::after-request="{{ after_action }}">Retry</button>
                         {% endif %}
+                        <button type="button" class="text-indigo-700 hover:text-indigo-900"
+                                data-source-id="{{ source.id }}" data-title="{{ name }}"
+                                onclick="renameSource(this, () => htmx.trigger('#source-table', 'refresh'))">Rename</button>
                         <button type="button" class="text-red-600 hover:text-red-800"
                                 hx-post="/sources/{{ source.id }}/delete" hx-swap="none"
                                 hx-confirm="Delete this source and its OCR text? This cannot be undone."

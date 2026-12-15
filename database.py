@@ -48,6 +48,10 @@ async def init_db():
         # folder instead of downloading the book again.
         if "image_dir" not in columns:
             await db.execute("ALTER TABLE sources ADD COLUMN image_dir TEXT")
+        # 1 once the user has renamed the source, so that scraping it again
+        # doesn't put the book's folder name back.
+        if "title_edited" not in columns:
+            await db.execute("ALTER TABLE sources ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_sources_topic_id ON sources(topic_id)")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS pages (

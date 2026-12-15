@@ -122,3 +122,27 @@ def test_scheme_less_link_is_stored_with_https(books, monkeypatch):
         ("https://www.ztzupu.com/book/1", "ZtZupu"),
         ("https://www.familysearch.org/ark:/x", "FamilySearch"),
     ]
+
+
+def test_rename_source(books):
+    import tasks
+
+    client = TestClient(main.app)
+
+    def title(source_id):
+        return client.get(f"/api/sources/{source_id}").json()["title"]
+
+    # The scraped title applies until the user picks one, which then sticks.
+    asyncio.run(tasks.set_source_status(2, "Scraping", "Folder"))
+    assert title(2) == "Folder"
+    response = client.post("/api/sources/2/title", json={"title": "  陳氏  族譜 "})
+    assert response.json() == {"id": 2, "title": "陳氏 族譜"}
+    asyncio.run(tasks.set_source_status(2, "Completed", "Folder"))
+    assert title(2) == "陳氏 族譜"
+
+    client.post("/api/sources/1/title", json={"title": "Renamed <upload>"})
+    for page in ["/sources", "/sources/table", "/viewer/1"]:
+        assert "Renamed &lt;upload&gt;" in client.get(page).text
+
+    assert client.post("/api/sources/1/title", json={"title": "  "}).status_code == 400
+    assert client.post("/api/sources/99/title", json={"title": "x"}).status_code == 404

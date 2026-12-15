@@ -52,6 +52,8 @@ so an older `jiapu.db` keeps working without manual intervention.
 the UI shows, with the URL demoted to secondary text. A one-time backfill in `init_db()`
 derives titles for older scraped sources from the parent directory of their page images.
 Sources with no pages (a failed scrape) have no title and fall back to displaying the URL.
+Any source can be renamed from the source lists or the viewer; that sets `title_edited`, so a
+retry keeps the new title. Folders and files on disk keep their names.
 Uploads are excluded from the backfill, since their parent directory is just `source_<id>`;
 they continue to show the uploaded filename.
 
@@ -142,6 +144,7 @@ a topic scopes the entire search to that topic's sources.
 | `GET` | `/sources` | Source list fragment, filterable by `topic_id` |
 | `GET` | `/sources/{id}/text` | All OCR text for a source; `?download=true` to save |
 | `POST` | `/sources/{id}/topic` | Move a source into or out of a topic |
+| `POST` | `/api/sources/{id}/title` | Rename a source (JSON `title`) |
 | `GET`/`POST` | `/topics` | List or create topics |
 | `POST` | `/topics/{id}/delete` | Delete a topic; its sources survive, unassigned |
 | `GET` | `/search` | Search, with optional `fuzzy` and `topic_id` |
@@ -351,6 +354,7 @@ project moves, then restart the client.
 | `get_page`, `get_source_pages` | Compare a page across engines or read up to 25 consecutive pages. Each reading is limited to 8,000 characters. |
 | `add_source`, `source_status`, `retry_source` | Queue a supported link, follow progress, or retry a failed job. |
 | `create_topic`, `set_source_topic` | Create a topic or assign a book. Pass a null topic to remove the assignment. |
+| `rename_source` | Change a source's title. |
 
 Library reads work while the app is offline. Job and topic management require the
 running web app, which binds to `127.0.0.1` by default and has no authentication.

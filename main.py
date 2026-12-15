@@ -209,6 +209,10 @@ class TopicAssignment(BaseModel):
     topic_id: int | None
 
 
+class SourceTitle(BaseModel):
+    title: str
+
+
 class SourceInput(BaseModel):
     url: str
     topic_id: int | None = None
@@ -329,6 +333,26 @@ async def assign_topic(source_id, new_topic_id):
         await db.close()
 
     return {"id": source_id, "topic_id": new_topic_id}
+
+
+@app.post("/api/sources/{source_id}/title")
+async def api_rename_source(source_id: int, body: SourceTitle):
+    """Change the title a source is shown under. Its link and files keep their names."""
+    title = " ".join(body.title.split())
+    if not title:
+        raise HTTPException(400, "Title cannot be empty.")
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            "UPDATE sources SET title = ?, title_edited = 1 WHERE id = ?", (title, source_id)
+        )
+        if not cursor.rowcount:
+            raise HTTPException(404, "Source not found")
+        await db.commit()
+    finally:
+        await db.close()
+
+    return {"id": source_id, "title": title}
 
 
 @app.post("/sources/{source_id}/delete", response_class=HTMLResponse)
@@ -468,11 +492,13 @@ async def api_import_source(body: ImportInput, background_tasks: BackgroundTasks
         if existing:
             source_id = existing[-1]["id"]
             await db.execute("DELETE FROM pages WHERE source_id = ?", (source_id,))
-            await db.execute(
-                "UPDATE sources SET status = 'Pending', error = NULL, image_dir = ?, title = ?,"
-                " topic_id = COALESCE(?, topic_id) WHERE id = ?",
+            cursor = await db.execute(
+                "UPDATE sources SET status = 'Pending', error = NULL, image_dir = ?,"
+                " title = CASE WHEN title_edited THEN title ELSE ? END,"
+                " topic_id = COALESCE(?, topic_id) WHERE id = ? RETURNING title",
                 (folder, title, body.topic_id, source_id),
             )
+            title = (await cursor.fetchone())["title"]
         else:
             cursor = await db.execute(
                 "INSERT INTO sources (url, category, status, title, topic_id, image_dir)"

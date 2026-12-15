@@ -72,7 +72,7 @@
                     </div>
                 </div>
                 <div class="p-0 overflow-y-auto max-h-[500px]">
-                    <ul id="source-list" hx-get="/sources" hx-trigger="load, every 5s" hx-include="#topic-select"
+                    <ul id="source-list" hx-get="/sources" hx-trigger="load, every 5s, refresh" hx-include="#topic-select"
                         {# htmx events bubble, so only pause this list's own poll — without the
                            target check we would also cancel the per-source topic POSTs below. #}
                         hx-on::before-request="if (event.target === this && this.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') event.preventDefault();"
