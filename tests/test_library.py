@@ -104,6 +104,7 @@ def test_scan_privacy_and_text_limit(books, monkeypatch):
     ("  familysearch.org/ark:/x  ", "FamilySearch"),
     ("mychinarootslibrary-com.rpa.sccl.org/book/1", "MyChinaRoots"),
     ("www.ztzupu.com/book/1", "ZtZupu"),
+    ("www.23mofang.com/ancestry/family/5ddb7fb75da740157e20c420", "23mofang"),
     ("example.com/familysearch.org", "Unknown"),
     ("ftp://www.familysearch.org/x", "Unknown"),
 ])

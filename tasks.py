@@ -16,11 +16,11 @@ print(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 # Add CamoufoxScraping to the path so we can import the scrapers
 sys.path.append(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 
-from Scraping import FamilySearch, MCR, ztzupu
+from Scraping import FamilySearch, MCR, mofang, ztzupu
 from database import get_db
 
 # How many sources from one website may scrape/OCR at once. Sources from
-# different websites (FamilySearch, MyChinaRoots, ZtZupu, uploads) run side by
+# different websites (FamilySearch, MyChinaRoots, ZtZupu, 23mofang, uploads) run side by
 # side; more from the same site wait in submission order with status 'Pending'.
 # One per site by default so each site sees a single browser or download burst.
 MAX_CONCURRENT_SOURCES_PER_SITE = max(1, int(os.environ.get("MAX_CONCURRENT_SOURCES_PER_SITE", "1")))
@@ -327,16 +327,19 @@ async def process_downloaded_source(source_id: int, image_dir: str):
             progress.pop(source_id, None)
 
 
-def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_saved=None) -> str | None:
+def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_saved=None,
+                     on_details=None, on_books=None) -> str | None:
     """Scrape one book and return the directory its page images were saved in.
 
-    FamilySearch and MyChinaRoots download pages one after another and call
+    FamilySearch, MyChinaRoots and 23mofang download pages one after another and call
     on_image(path) as each is saved, so OCR can start right away. ZtZupu
     downloads pages in parallel, out of order, so its pages are only picked up
     from the returned directory once the whole book is downloaded.
 
     on_total(n) is called once the scraper knows how many pages the book has,
-    and on_saved() as ZtZupu saves each page.
+    and on_saved() as ZtZupu saves each page. 23mofang also calls on_details(text)
+    with what the site says about the book, and on_books(urls) when the link is a
+    family with several books, of which it then downloads only the first.
     """
     print(f"Running scraper for {category} with URL: {url}")
     try:
@@ -346,6 +349,9 @@ def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_s
             saved_dirs = MCR.main([url.split("/")[-1]], on_image=on_image, on_total=on_total)
         elif category == "ZtZupu":
             saved_dirs = ztzupu.main([re.sub(r'[^\d]', '', url)], on_total=on_total, on_saved=on_saved)
+        elif category == "23mofang":
+            saved_dirs = mofang.main([url], on_image=on_image, on_total=on_total,
+                                     on_details=on_details, on_books=on_books)
         else:
             print(f"Unknown category {category}")
             return None
@@ -388,6 +394,49 @@ async def set_source_status(source_id: int, status: str, title: str | None = Non
         await db.close()
 
 
+async def set_source_details(source_id: int, details: str):
+    db = await get_db()
+    try:
+        await db.execute("UPDATE sources SET details = ? WHERE id = ?", (details, source_id))
+        await db.commit()
+    finally:
+        await db.close()
+
+
+# Jobs for books found while scraping; asyncio itself only keeps weak references.
+_extra_jobs: set[asyncio.Task] = set()
+
+
+async def split_into_books(source_id: int, category: str, urls: list[str]):
+    """Give each book behind one link its own source, queued in order.
+
+    The submitted source becomes the first book, taking that book's link so a
+    retry fetches just that book. The others join its topic, except any whose
+    link is already in the library.
+    """
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        await db.execute("UPDATE sources SET url = ? WHERE id = ?", (urls[0], source_id))
+        added = []
+        for url in urls[1:]:
+            cursor = await db.execute(
+                "INSERT INTO sources (url, category, status, topic_id)"
+                " SELECT ?, ?, 'Pending', topic_id FROM sources WHERE id = ?"
+                " AND NOT EXISTS (SELECT 1 FROM sources WHERE url = ?)",
+                (url, category, source_id, url),
+            )
+            if cursor.rowcount:
+                added.append((cursor.lastrowid, url))
+        await db.commit()
+    finally:
+        await db.close()
+    for new_id, url in added:
+        job = asyncio.create_task(process_jiapu_source(new_id, url, category))
+        _extra_jobs.add(job)
+        job.add_done_callback(_extra_jobs.discard)
+
+
 async def _process_jiapu_source(source_id: int, url: str, category: str):
     loop = asyncio.get_running_loop()
     incoming: asyncio.Queue = asyncio.Queue()
@@ -415,6 +464,12 @@ async def _process_jiapu_source(source_id: int, url: str, category: str):
         """Called from ZtZupu's thread for each page saved (it has no on_image)."""
         loop.call_soon_threadsafe(bump_progress, source_id, "downloaded")
 
+    def on_details(details: str):
+        asyncio.run_coroutine_threadsafe(set_source_details(source_id, details), loop).result()
+
+    def on_books(urls: list[str]):
+        asyncio.run_coroutine_threadsafe(split_into_books(source_id, category, urls), loop).result()
+
     def on_image(image_path: str):
         """Called from the scraper's thread each time it saves a page image."""
         # Wait for accept_image so images are queued in the order they arrive,
@@ -434,7 +489,9 @@ async def _process_jiapu_source(source_id: int, url: str, category: str):
         ocr_task = asyncio.create_task(ocr_pages(source_id, incoming))
 
         # Run the synchronous scraper in a separate thread so it doesn't block the event loop
-        image_dir = await asyncio.to_thread(run_scraper_sync, category, url, on_image, on_total, on_saved)
+        image_dir = await asyncio.to_thread(
+            run_scraper_sync, category, url, on_image, on_total, on_saved, on_details, on_books
+        )
 
         # Record the book's title from the directory the scraper returns.
         # normpath first so a trailing separator does not yield an empty name.

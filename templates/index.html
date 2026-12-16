@@ -21,7 +21,7 @@
             <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
                 <h2 class="text-lg font-semibold mb-4 text-slate-700">Add New Jiapu Source</h2>
                 <form hx-post="/add-source" hx-target="#source-list" hx-swap="innerHTML" hx-include="#topic-select" hx-on::after-request="this.reset()" class="flex flex-col gap-3">
-                    <label for="url" class="text-sm font-medium text-slate-600">Source Link (FamilySearch, MyChinaRoots, ZtZupu)</label>
+                    <label for="url" class="text-sm font-medium text-slate-600">Source Link (FamilySearch, MyChinaRoots, ZtZupu, 23mofang)</label>
                     <div class="flex gap-2">
                         <input type="url" id="url" name="url" placeholder="https://..." required class="flex-grow px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all">
                         <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-lg font-medium transition-colors shadow-sm">

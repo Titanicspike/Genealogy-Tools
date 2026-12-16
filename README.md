@@ -3,7 +3,7 @@
 A local web app for collecting Chinese genealogy books (族譜 / *jiapu*), running OCR
 over their pages, and searching the extracted text across every book you have gathered.
 
-Sources come from two places: scraped from FamilySearch, MyChinaRoots, and ZtZupu by
+Sources come from two places: scraped from FamilySearch, MyChinaRoots, ZtZupu, and 23mofang (23魔方) by
 submitting a link, or uploaded directly as photos and PDFs. Either way the pages land in
 the same pipeline, get transcribed by a local vision OCR model, and become searchable.
 Search understands that Simplified and Traditional forms of a character are the same
@@ -58,7 +58,7 @@ Uploads are excluded from the backfill, since their parent directory is just `so
 they continue to show the uploaded filename.
 
 A source's `status` walks through `Pending` → `Scraping` → `Scraping + OCR` → `Running OCR`
-→ `Completed`, or lands on `Failed`. FamilySearch and MyChinaRoots report each page as it
+→ `Completed`, or lands on `Failed`. FamilySearch, MyChinaRoots and 23mofang report each page as it
 downloads, so OCR starts on the first page while the rest of the book is still downloading
 (`Scraping + OCR`). ZtZupu downloads pages in parallel and out of order, so its pages are
 OCR'd once the whole book is down. Uploads use `Saving upload` → `Preparing files` → `Running OCR`.
@@ -68,12 +68,19 @@ The status column is how the UI reports progress, since the actual work happens 
 
 **Scraped sources.** `POST /add-source` categorizes the URL by domain, inserts a `Pending`
 row, and returns immediately. In the background, `process_jiapu_source` dispatches to the
-matching scraper in `Scraping/` — FamilySearch and MyChinaRoots drive a real browser via
+matching scraper in `Scraping/` — FamilySearch, MyChinaRoots and 23mofang drive a real browser via
 [Camoufox](https://github.com/daijro/camoufox), ZtZupu is plain HTTP — and each returns a
 directory of downloaded page images. Those are then OCR'd up to `PAGE_OCR_CONCURRENCY`
 pages at a time (default 4), with the three OCR engines reading each page in parallel.
 Pages are saved in book order regardless of which finishes first, since the viewer orders
 pages by row id.
+
+**23mofang links.** Either kind works, with no account: a family's page
+(`/ancestry/family/<id>`) or one book's image viewer (`/ancestry/genealogy-images?relateId=<id>`).
+A family's page can list several books or volumes (some have more than 20). Each becomes its own
+source in the same topic, so use the viewer link to get only one. The site's notes on the
+family (堂號, 字輩, 始祖, 始遷祖...) are saved in `sources.details` and shown under
+**Details** in the viewer. Search on the site in Simplified characters, by place and surname.
 
 **Uploads.** `POST /upload-ocr` accepts JPG, PNG, WebP, TIFF, and PDF, capped at 50 MB per
 file, and streams them to `uploads/source_<id>/`. PDFs are rasterized page by page at 2×
@@ -220,12 +227,12 @@ cp .env.example .env      # Windows: copy .env.example .env
 can override a single value from the shell without editing it.
 
 These are only read when a scraper actually runs. Uploading files, searching, and ZtZupu
-scraping all work with no `.env` at all — a missing credential raises a clear error at
+and 23mofang scraping all work with no `.env` at all — a missing credential raises a clear error at
 scrape time rather than blocking startup.
 
 ### 3. Download the Camoufox browser
 
-The FamilySearch and MyChinaRoots scrapers drive a real browser, which is a separate
+The FamilySearch, MyChinaRoots and 23mofang scrapers drive a real browser, which is a separate
 download from the pip package:
 
 ```bash

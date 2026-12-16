@@ -18,6 +18,7 @@ SCRAPE_ROOT = os.path.join(PROJECT_ROOT, "Scraping")
 FAMILYSEARCH_DIR = os.path.join(SCRAPE_ROOT, "FamilySearch")
 MCR_DIR = os.path.join(SCRAPE_ROOT, "MCR")
 ZTZUPU_DIR = os.path.join(SCRAPE_ROOT, "ztzupu")
+MOFANG_DIR = os.path.join(SCRAPE_ROOT, "23mofang")
 
 
 def book_dir(base: str, folder_name: str) -> str:

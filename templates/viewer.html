@@ -68,6 +68,12 @@
                                 document.getElementById('source-title').textContent = title;
                                 document.title = `${title} - Jiapu Source Manager`;
                             })">Rename</button>
+                    {% if source.details %}
+                    <details class="relative">
+                        <summary class="cursor-pointer underline hover:text-white">Details</summary>
+                        <div class="absolute left-0 top-full mt-2 w-96 max-w-[80vw] max-h-[60vh] overflow-auto p-3 rounded-lg shadow-lg bg-white text-slate-800 text-sm whitespace-pre-line break-words">{{ source.details }}</div>
+                    </details>
+                    {% endif %}
                 </div>
             </div>
             {% if viewer_data.pages %}

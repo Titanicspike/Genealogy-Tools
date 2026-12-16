@@ -84,6 +84,7 @@ def categorize_url(url: str) -> str:
             ("familysearch.org", "FamilySearch"), ("mychinaroots.com", "MyChinaRoots"),
             ("mychinarootslibrary.com", "MyChinaRoots"),
             ("mychinarootslibrary-com.rpa.sccl.org", "MyChinaRoots"), ("ztzupu.com", "ZtZupu"),
+            ("23mofang.com", "23mofang"),
         ):
             if host == domain or host.endswith("." + domain):
                 return category

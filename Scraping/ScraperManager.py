@@ -12,7 +12,7 @@ SCRAPING_DIR = os.path.dirname(os.path.abspath(__file__))
 # to be importable even when this file is run directly.
 sys.path.insert(0, os.path.dirname(SCRAPING_DIR))
 
-from Scraping import FamilySearch, MCR, ztzupu
+from Scraping import FamilySearch, MCR, mofang, ztzupu
 
 
 def read_links(filename: str) -> list[str]:
@@ -22,7 +22,7 @@ def read_links(filename: str) -> list[str]:
 
 
 def main():
-    source = input("Is this from Familysearch (1), MyChinaRoots (2), or ZtZupu (3)? ")
+    source = input("Is this from Familysearch (1), MyChinaRoots (2), ZtZupu (3), or 23mofang (4)? ")
 
     if source == "1":
         saved_dirs = FamilySearch.main(read_links("FamilySearchJiapuLinks.txt"))
@@ -30,6 +30,8 @@ def main():
         saved_dirs = MCR.main(read_links("MCRJiapuLinks.txt"))
     elif source == "3":
         saved_dirs = ztzupu.main(read_links("ZtZupuJiapuLinks.txt"))
+    elif source == "4":
+        saved_dirs = mofang.main(read_links("23mofangJiapuLinks.txt"))
     else:
         print(f"Unknown choice {source!r}")
         return

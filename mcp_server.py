@@ -171,7 +171,8 @@ async def api(method, path, body=None):
 
 @mcp.tool()
 async def add_source(url: str, topic_id: int | None = None):
-    """Queue a book and return immediately. Scraping and OCR take minutes (about 4 extra
+    """Queue a book from a FamilySearch, MyChinaRoots, ZtZupu or 23mofang link and return
+    immediately. A 23mofang family link with several books adds a source for each. Scraping and OCR take minutes (about 4 extra
     minutes for cold OCR engines). Check back with source_status."""
     return await api("POST", "/api/sources", dict(url=url, topic_id=topic_id))
 

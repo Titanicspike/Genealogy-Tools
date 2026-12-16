@@ -52,6 +52,10 @@ async def init_db():
         # doesn't put the book's folder name back.
         if "title_edited" not in columns:
             await db.execute("ALTER TABLE sources ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0")
+        # What the website says about the book (hall name, ancestors, generation
+        # poem...), one fact per line. Only the 23mofang scraper fills it in.
+        if "details" not in columns:
+            await db.execute("ALTER TABLE sources ADD COLUMN details TEXT")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_sources_topic_id ON sources(topic_id)")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS pages (
