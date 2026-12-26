@@ -1,0 +1,23 @@
+# GlossTrace-V4.1, a PaddleOCR-VL fine-tune for old Chinese books. Serves POST /ocr on host port 9500.
+# The model (1.8 GB) goes in GlossTrace/model; see the README.
+services:
+  glosstrace:
+    build: .
+    image: genealogy-glosstrace
+    container_name: glosstrace
+    ports: ["127.0.0.1:9500:8080"]
+    environment:
+      WORKERS: ${GLOSSTRACE_WORKERS:-1}   # copies of the model; the re-index raises it
+    volumes:
+      - ../ocr_page_server.py:/app/ocr_page_server.py:ro
+      - ./reader.py:/app/reader.py:ro
+      - ./model:/model:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    init: true
+    restart: on-failure

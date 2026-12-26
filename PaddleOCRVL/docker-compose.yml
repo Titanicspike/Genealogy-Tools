@@ -1,9 +1,10 @@
-# PaddleOCR-VL-1.6: the official two-container deployment, using the images
-# built for Blackwell GPUs (sm120, i.e. the RTX 5060 Ti). The "offline" tags
-# ship with every model baked in, so nothing is downloaded at startup.
+# PaddleOCR-VL-1.8: the official two-container deployment (PaddleOCR 3.8). The
+# API image is the one built for Blackwell GPUs (sm120, i.e. the RTX 5060 Ti);
+# the vLLM image is shared by all NVIDIA GPUs. The "offline" tags ship with
+# every model baked in, so nothing is downloaded at startup.
 #
-#   paddleocr-vlm-server  vLLM serving the PaddleOCR-VL-1.6-0.9B recognizer
-#   paddleocr-vl-api      the document pipeline: PP-DocLayoutV3 finds each text
+#   paddleocr-vlm-server  vLLM serving the PaddleOCR-VL-1.8-0.9B recognizer
+#   paddleocr-vl-api      the document pipeline: PP-DocLayoutV4 finds each text
 #                         block, sends it to the VLM server, and stitches the
 #                         results together in reading order. Serves
 #                         POST /layout-parsing on host port 9200.
@@ -12,7 +13,7 @@
 # server's memory share is capped in vllm_config.yml.
 services:
   paddleocr-vl-api:
-    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-vl:latest-nvidia-gpu-sm120-offline
+    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-vl:paddleocr3.8-nvidia-gpu-sm120-offline
     container_name: paddleocr-vl-api
     ports:
       - "9200:8080"
@@ -37,7 +38,7 @@ services:
       start_period: 120s
 
   paddleocr-vlm-server:
-    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-genai-vllm-server:latest-nvidia-gpu-sm120-offline
+    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-genai-vllm-server:paddleocr3.8-nvidia-gpu-vllm0.19.0-offline
     container_name: paddleocr-vlm-server
     deploy:
       resources:
@@ -55,7 +56,7 @@ services:
       - paddleocr
       - genai_server
       - --model_name
-      - PaddleOCR-VL-1.6-0.9B
+      - PaddleOCR-VL-1.8-0.9B
       - --host
       - 0.0.0.0
       - --port

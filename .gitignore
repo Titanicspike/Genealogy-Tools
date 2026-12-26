@@ -234,6 +234,12 @@ Scraping/FamilySearch/
 Scraping/MCR/
 Scraping/ztzupu/
 Scraping/23mofang/
+Scraping/NLC/
+Scraping/TaiwanHistorica/
+Scraping/HanjiNews/
+# The newspaper database's sign-in (Scraping/hanji_news.py).
+.hanji_profile/
+Scraping/Downloads/
 CamoufoxScraping/FamilySearch/
 
 # Files uploaded through the web UI, plus the PDF page renders derived from them
@@ -254,3 +260,6 @@ HunyuanOCR/payload.json
 
 # Last-use timestamps and the TongGuOCR server log, written by ocr_engines.py
 .ocr_activity/
+
+# GlossTrace's 1.8 GB model (see the README)
+GlossTrace/model/

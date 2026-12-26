@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+
+{% block title %}Downloads - Jiapu Source Manager{% endblock %}
+
+{% block content %}
+<main class="container mx-auto px-6 py-8 flex-grow flex flex-col gap-6">
+
+    <div>
+        <h2 class="text-2xl font-semibold text-slate-800">Downloads</h2>
+        <p class="text-sm text-slate-500 mt-1">Download books into a folder, with no OCR. Each website opens its browser or session once for all of its links, and different websites download at the same time.</p>
+    </div>
+
+    <form id="download-form" class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
+        <label class="flex flex-col gap-1.5 text-sm font-medium text-slate-600">
+            Links, one per line
+            <textarea id="download-links" rows="8" required spellcheck="false"
+                      placeholder="https://www.familysearch.org/ark:/61903/3:1:...&#10;onlinearchives.th.gov.tw/0040737007010003&#10;0040737007010004   (a 典藏號 by itself works too)&#10;# lines starting with # are skipped"
+                      class="px-3 py-2 border border-slate-300 rounded-lg font-mono text-sm font-normal text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"></textarea>
+            <span id="link-count" class="text-xs font-normal text-slate-500">FamilySearch, MyChinaRoots, ZtZupu, 23mofang, read.nlc.cn and onlinearchives.th.gov.tw links</span>
+        </label>
+
+        <label class="flex flex-col gap-1.5 text-sm font-medium text-slate-600">
+            Save into folder
+            <div class="flex gap-2">
+                <input id="download-folder" type="text" spellcheck="false" placeholder="{{ default_folder }}"
+                       class="flex-grow px-3 py-2 border border-slate-300 rounded-lg font-mono text-sm font-normal text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none">
+                <button type="button" id="pick-folder"
+                        class="px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors">Choose…</button>
+            </div>
+            <span class="text-xs font-normal text-slate-500">A folder on the computer running this app. Empty means {{ default_folder }}. A manifest.json there records each link's book folder; finished links are skipped if you run the list again, and <code>python import_downloads.py &lt;folder&gt;</code> queues the books for OCR.</span>
+        </label>
+
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-600">
+            <label class="flex items-center gap-2"><input id="retry-failed" type="checkbox" class="rounded border-slate-300"> Try links that failed before</label>
+            <label class="flex items-center gap-2"><input id="center" type="checkbox" class="rounded border-slate-300"> At a FamilySearch center (center-only images)</label>
+            {% if proxies %}<label class="flex items-center gap-2" title="{{ proxies|join(', ') }}"><input id="proxies-only" type="checkbox" class="rounded border-slate-300" {% if proxies_only %}checked{% endif %}> Only download through the {{ proxies|length }} proxies (ZtZupu, 23mofang, NLC, Taiwan Historica)</label>{% endif %}
+            <span class="flex-grow"></span>
+            <span id="form-error" class="text-sm text-red-600"></span>
+            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-lg font-medium transition-colors shadow-sm">Start downloading</button>
+        </div>
+    </form>
+
+    <section id="jobs" class="flex flex-col gap-4"></section>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('download-form');
+    const linksBox = document.getElementById('download-links');
+    const folderBox = document.getElementById('download-folder');
+    const formError = document.getElementById('form-error');
+    const jobsBox = document.getElementById('jobs');
+    const linkCount = document.getElementById('link-count');
+    const linkCountHint = linkCount.textContent;
+
+    folderBox.value = localStorage.getItem('downloadFolder') || '';
+
+    const escape = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => (
+        {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+    linksBox.addEventListener('input', () => {
+        const n = linksBox.value.split('\n').map((l) => l.split('#')[0].trim()).filter(Boolean).length;
+        linkCount.textContent = n ? `${n} link${n === 1 ? '' : 's'}` : linkCountHint;
+    });
+
+    document.getElementById('pick-folder').addEventListener('click', async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.textContent = 'Choosing…';
+        formError.textContent = '';
+        try {
+            const body = new FormData();
+            body.append('initial', folderBox.value);
+            const response = await fetch('/api/downloads/pick-folder', {method: 'POST', body});
+            const answer = await response.json();
+            if (!response.ok) throw new Error(answer.detail);
+            if (answer.folder) folderBox.value = answer.folder;
+        } catch (error) {
+            formError.textContent = error.message;
+        } finally {
+            button.disabled = false;
+            button.textContent = 'Choose…';
+        }
+    });
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        formError.textContent = '';
+        const response = await fetch('/api/downloads', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                links: linksBox.value,
+                folder: folderBox.value,
+                retry_failed: document.getElementById('retry-failed').checked,
+                center: document.getElementById('center').checked,
+                proxies_only: document.getElementById('proxies-only')?.checked ?? null,
+            }),
+        });
+        const answer = await response.json();
+        if (!response.ok) {
+            formError.textContent = typeof answer.detail === 'string' ? answer.detail : 'Couldn\'t start.';
+            return;
+        }
+        localStorage.setItem('downloadFolder', folderBox.value);
+        linksBox.value = '';
+        linkCount.textContent = linkCountHint;
+        refresh();
+    });
+
+    const badges = {
+        queued: ['Queued', 'bg-slate-100 text-slate-600'],
+        waiting: ['Waiting for site', 'bg-slate-100 text-slate-600'],
+        opening: ['Opening site', 'bg-sky-100 text-sky-700'],
+        downloading: ['Downloading', 'bg-indigo-100 text-indigo-700'],
+        done: ['Done', 'bg-emerald-100 text-emerald-700'],
+        failed: ['Failed', 'bg-red-100 text-red-700'],
+        stopped: ['Stopped', 'bg-amber-100 text-amber-700'],
+    };
+
+    function pages(entry) {
+        if (entry.status === 'done') {
+            const skipped = entry.restricted ? `, ${entry.restricted} restricted skipped` : '';
+            return `${entry.images ?? 0} pages${skipped}`;
+        }
+        if (entry.status === 'downloading') {
+            return entry.total ? `${entry.downloaded ?? 0} / ${entry.total} pages` : `${entry.downloaded ?? 0} pages`;
+        }
+        return '';
+    }
+
+    function renderJob(job) {
+        const [label] = [job.running ? (job.stopping ? 'Stopping…' : 'Running') : 'Finished'];
+        const counts = Object.entries(job.counts)
+            .map(([status, n]) => `${n} ${(badges[status] || [status])[0].toLowerCase()}`).join(' · ');
+        const rows = job.entries.map((entry) => {
+            const [text, style] = badges[entry.status] || [entry.status, 'bg-slate-100 text-slate-600'];
+            const parts = (entry.parts || []).map((p) => escape(p.folder)).join('<br>');
+            return `<tr class="border-t border-slate-100 align-top">
+                <td class="py-2 pr-3"><span class="text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${style}">${text}</span></td>
+                <td class="py-2 pr-3 max-w-[28rem]"><a href="${escape(entry.url)}" target="_blank" rel="noopener" class="text-indigo-700 hover:underline break-all">${escape(entry.url)}</a>
+                    ${entry.error ? `<div class="text-xs text-red-600 mt-1">${escape(entry.error)}</div>` : ''}</td>
+                <td class="py-2 pr-3 text-slate-700 break-all">${parts || escape(entry.folder)}</td>
+                <td class="py-2 text-slate-500 whitespace-nowrap">${pages(entry)}</td>
+            </tr>`;
+        }).join('');
+        return `<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
+            <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+                <div>
+                    <div class="font-semibold text-slate-700">${label} <span class="font-normal text-slate-500">· started ${escape(job.started.replace('T', ' '))}</span></div>
+                    <div class="text-sm text-slate-500 font-mono break-all">${escape(job.out_dir)}</div>
+                    <div class="text-xs text-slate-500 mt-1">${escape(counts)}</div>
+                    ${job.error ? `<div class="text-sm text-red-600 mt-1">${escape(job.error)}</div>` : ''}
+                </div>
+                ${job.running && !job.stopping ? `<button data-stop="${job.id}" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-50">Stop</button>` : ''}
+            </div>
+            <table class="w-full text-sm">
+                <thead><tr class="text-left text-xs text-slate-500"><th class="pb-1 pr-3 font-medium">Status</th><th class="pb-1 pr-3 font-medium">Link</th><th class="pb-1 pr-3 font-medium">Folder</th><th class="pb-1 font-medium">Pages</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table>
+        </div>`;
+    }
+
+    let timer = null;
+    async function refresh() {
+        clearTimeout(timer);
+        try {
+            const jobs = await (await fetch('/api/downloads')).json();
+            jobsBox.innerHTML = jobs.length ? jobs.map(renderJob).join('')
+                : '<p class="text-sm text-slate-500">No downloads since the app started.</p>';
+            if (jobs.some((job) => job.running)) timer = setTimeout(refresh, 2000);
+        } catch (error) {
+            timer = setTimeout(refresh, 5000);
+        }
+    }
+
+    jobsBox.addEventListener('click', async (event) => {
+        const id = event.target.dataset?.stop;
+        if (!id) return;
+        event.target.disabled = true;
+        await fetch(`/api/downloads/${id}/stop`, {method: 'POST'});
+        refresh();
+    });
+
+    refresh();
+})();
+</script>
+{% endblock %}

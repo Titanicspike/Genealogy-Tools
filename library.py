@@ -37,7 +37,11 @@ OCR_ENGINES = (
     ("HunyuanOCR", "ocr_text"),
     ("TongGuOCR", "tongguocr_text"),
     ("PaddleOCR-VL", "paddleocr_text"),
+    ("PP-OCRv6", "ppocr_text"),
+    ("GlossTrace", "glosstrace_text"),
 )
+# Everything a search reads: the OCR engines, and text the website itself gave.
+SEARCH_TEXTS = (*OCR_ENGINES, ("Catalog", "catalog_text"))
 
 
 def chunked(iterable, size):
@@ -145,12 +149,13 @@ async def list_sources(
     category: str = "",
     text: str = "",
     sort: str = "newest",
-    source_id=None, limit=None, offset=0,
+    source_id=None, limit=None, offset=0, hide_category: str = "",
 ) -> list[dict]:
     """Sources with their topic, page counts per OCR engine for each book.
 
     status is "active" (anything still running), "Completed", "Failed" or ""
-    for all; text matches the title or URL.
+    for all; text matches the title or URL. hide_category leaves out that
+    website's finished sources.
     """
     query = """
         SELECT s.*, t.name AS topic_name,
@@ -158,6 +163,8 @@ async def list_sources(
                COUNT(p.ocr_text) AS hunyuan_count,
                COUNT(p.tongguocr_text) AS tongguocr_count,
                COUNT(p.paddleocr_text) AS paddleocr_count,
+               COUNT(p.ppocr_text) AS ppocr_count,
+               COUNT(p.glosstrace_text) AS glosstrace_count,
                MIN(p.id) AS first_page_id
         FROM sources s
         LEFT JOIN topics t ON s.topic_id = t.id
@@ -181,6 +188,9 @@ async def list_sources(
     if source_id is not None:
         where.append("s.id = ?")
         params.append(source_id)
+    if hide_category:
+        where.append("NOT (s.category = ? AND s.status = 'Completed')")
+        params.append(hide_category)
     if where:
         query += " WHERE " + " AND ".join(where)
     query += " GROUP BY s.id ORDER BY " + SOURCE_SORTS.get(sort, SOURCE_SORTS["newest"])
@@ -231,22 +241,34 @@ def highlight_segments(text: str, pattern: "re.Pattern | None", snippet: bool) -
 
 
 async def search_pages(db, query, fuzzy=False, topic_id=None, category="", engine="", source_id=None):
-    engines = [e for e in OCR_ENGINES if e[0] == engine] or list(OCR_ENGINES)
+    engines = [e for e in SEARCH_TEXTS if e[0] == engine] or list(SEARCH_TEXTS)
 
     search_queries = search_variants(query, fuzzy)
 
     # SQLite's default limit is 999 bound params; stay comfortably under that per statement.
-    # Each variant binds once per OCR engine; the topic and site filters take two more.
-    BATCH_SIZE = (900 - 3) // len(engines)
+    # Each variant binds once per searched text; the topic, site and source filters take three more.
+    MAX_PARAMS = 900 - 3
+
+    # OCR look-alikes are only worth trying on OCR text. Catalog text was typed by
+    # people, and trying hundreds of variants on every newspaper page takes minutes.
+    ocr = [e for e in engines if e in OCR_ENGINES]
+    typed = [e for e in engines if e not in OCR_ENGINES]
+    passes = []
+    if ocr:
+        passes += [(ocr, batch) for batch in chunked(search_queries, MAX_PARAMS // len(ocr))]
+    if typed:
+        passes.append((typed, search_variants(query, False)))
 
     rows_by_id = {}
     match_counts = {}
 
-    for batch in chunked(search_queries, BATCH_SIZE):
-        # A page matches if any variant appears in any engine's text.
-        one_variant = "(" + " OR ".join(f"p.{column} LIKE ?" for _, column in engines) + ")"
+    for texts, batch in passes:
+        # A page matches if any variant appears in any of these texts.
+        one_variant = "(" + " OR ".join(f"p.{column} LIKE ?" for _, column in texts) + ")"
         like_clauses = " OR ".join([one_variant] * len(batch))
-        params = [f"%{q}%" for q in batch for _ in engines]
+        # Skip pages with none of these texts before trying every variant.
+        has_text = " OR ".join(f"p.{column} IS NOT NULL" for _, column in texts)
+        params = [f"%{q}%" for q in batch for _ in texts]
 
         topic_clause = ""
         if topic_id is not None:
@@ -261,12 +283,13 @@ async def search_pages(db, query, fuzzy=False, topic_id=None, category="", engin
             params.append(source_id)
 
         cursor = await db.execute(f"""
-            SELECT p.id, p.source_id, p.ocr_text, p.tongguocr_text, p.paddleocr_text, p.image_path,
+            SELECT p.id, p.source_id, p.ocr_text, p.tongguocr_text, p.paddleocr_text, p.ppocr_text, p.glosstrace_text,
+                   p.catalog_text, p.image_path,
                    s.url, s.category, s.title AS source_title, t.name AS topic_name
             FROM pages p
             JOIN sources s ON p.source_id = s.id
             LEFT JOIN topics t ON s.topic_id = t.id
-            WHERE ({like_clauses}){topic_clause}
+            WHERE ({has_text}) AND ({like_clauses}){topic_clause}
         """, params)
         batch_rows = await cursor.fetchall()
 
@@ -274,7 +297,7 @@ async def search_pages(db, query, fuzzy=False, topic_id=None, category="", engin
             page = rows_by_id.setdefault(row["id"], {**dict(row), "engines": set()})
             for q in batch:
                 hit = False
-                for engine_name, column in engines:
+                for engine_name, column in texts:
                     if q in (page[column] or ""):
                         page["engines"].add(engine_name)
                         hit = True
@@ -282,7 +305,7 @@ async def search_pages(db, query, fuzzy=False, topic_id=None, category="", engin
                     match_counts[page["id"]] = match_counts.get(page["id"], 0) + 1
 
     for page in rows_by_id.values():
-        # Show the text from each engine that matched, in OCR_ENGINES order.
+        # Show each text that matched, in SEARCH_TEXTS order.
         page["matches"] = [
             {"engine": engine_name, "text": page[column]}
             for engine_name, column in engines
@@ -330,13 +353,13 @@ async def get_source_pages(db, source_id, start_page=1, count=10, *, page_id=Non
             FROM pages WHERE source_id = ? WINDOW w AS (ORDER BY id)
         )
         SELECT n.*, p.source_id, p.image_path, s.title AS source_title,
-               p.ocr_text, p.tongguocr_text, p.paddleocr_text
+               p.ocr_text, p.tongguocr_text, p.paddleocr_text, p.ppocr_text, p.glosstrace_text, p.catalog_text
         FROM numbered n JOIN pages p ON p.id=n.id JOIN sources s ON s.id=p.source_id
         WHERE {condition} ORDER BY n.id LIMIT ?
     """, (source_id, page_id if page_id is not None else start_page, count))
     pages = [dict(row) for row in rows]
     for page in pages:
-        page["texts"] = {label: page.pop(column) for label, column in OCR_ENGINES}
+        page["texts"] = {label: page.pop(column) for label, column in SEARCH_TEXTS}
     return pages
 
 

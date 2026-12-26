@@ -3,8 +3,8 @@
 A local web app for collecting Chinese genealogy books (族譜 / *jiapu*), running OCR
 over their pages, and searching the extracted text across every book you have gathered.
 
-Sources come from two places: scraped from FamilySearch, MyChinaRoots, ZtZupu, and 23mofang (23魔方) by
-submitting a link, or uploaded directly as photos and PDFs. Either way the pages land in
+Sources come from two places: scraped from FamilySearch, MyChinaRoots, ZtZupu, 23mofang (23魔方), the
+National Library of China (read.nlc.cn), Taiwan Historica (國史館臺灣文獻館) and 漢珍知識網 (臺灣日日新報) by submitting a link, or uploaded directly as photos and PDFs. Either way the pages land in
 the same pipeline, get transcribed by a local vision OCR model, and become searchable.
 Search understands that Simplified and Traditional forms of a character are the same
 query, and can optionally widen further to cover characters the OCR model tends to
@@ -60,7 +60,7 @@ Uploads are excluded from the backfill, since their parent directory is just `so
 they continue to show the uploaded filename.
 
 A source's `status` walks through `Pending` → `Scraping` → `Scraping + OCR` → `Running OCR`
-→ `Completed`, or lands on `Failed`. FamilySearch, MyChinaRoots and 23mofang report each page as it
+→ `Completed`, or lands on `Failed`. FamilySearch, MyChinaRoots, 23mofang, NLC and Taiwan Historica report each page as it
 downloads, so OCR starts on the first page while the rest of the book is still downloading
 (`Scraping + OCR`). ZtZupu downloads pages in parallel and out of order, so its pages are
 OCR'd once the whole book is down. A book downloaded while an earlier one from its website is
@@ -71,8 +71,8 @@ The status column is how the UI reports progress, since the actual work happens 
 
 **Scraped sources.** `POST /add-source` categorizes the URL by domain, inserts a `Pending`
 row, and returns immediately. In the background, `process_jiapu_source` dispatches to the
-matching scraper in `Scraping/` — FamilySearch, MyChinaRoots and 23mofang drive a real browser via
-[Camoufox](https://github.com/daijro/camoufox), ZtZupu is plain HTTP — and each returns a
+matching scraper in `Scraping/` — FamilySearch, MyChinaRoots, 23mofang and NLC drive a real browser via
+[Camoufox](https://github.com/daijro/camoufox), ZtZupu and Taiwan Historica are plain HTTP — and each returns a
 directory of downloaded page images. Those are then OCR'd up to `PAGE_OCR_CONCURRENCY`
 pages at a time (default 4), with the three OCR engines reading each page in parallel.
 Pages are saved in book order regardless of which finishes first, since the viewer orders
@@ -85,6 +85,53 @@ source in the same topic, so use the viewer link to get only one. The site's not
 family (堂號, 字輩, 始祖, 始遷祖...) are saved in `sources.details` and shown under
 **Details** in the viewer. Search on the site in Simplified characters, by place and surname.
 
+**National Library of China links** (`Scraping/nlc.py`). Search [read.nlc.cn](http://read.nlc.cn) and
+submit a book's detail page (`/allSearch/searchDetail?...`) for every volume, or one volume's 在线阅读
+page (`/OutOpenBook/OpenObjectBook?...`) for just that one. No account is needed. 上海图书馆家谱 (genealogies),
+徽州善本家谱 and 数字方志 (gazetteers) are tested; other databases that use the same reader should work.
+Volumes are one PDF each, often 50 MB and slow to arrive, so the page count stays unknown until the last one.
+Retrying skips finished volumes. Anything the site's reader refuses to show fails with its message. The volume
+labels on the site are only serial numbers and need not match the 卷 printed in the book. The library's terms
+allow non-commercial downloads that credit it but not crawling that harms its interests, so add single books,
+not whole databases.
+
+**Taiwan Historica links** (`Scraping/taiwan_historica.py`). Search the 文獻檔案查詢系統 at
+[onlinearchives.th.gov.tw](https://onlinearchives.th.gov.tw/index.php?act=Archive) and note a 件's 典藏號
+(e.g. `0040737007010003`). Submit `onlinearchives.th.gov.tw/<典藏號>`, or the site's search link for that
+典藏號. Viewer links can't be used: they only work in the browser session that opened them, so the scraper
+searches for the 典藏號 itself, opens the viewer and downloads the whole item as the site's 下載本件 ZIP. No
+account is needed. The 卷's table of contents (目錄) pages come first, as in the site's viewer. The record's
+metadata and the site's citation (引用資訊) are saved as **Details**. Records marked 原件 (only readable at the
+archive) and viewers that ask for a click check fail with that reason.
+
+**臺灣日日新報 links** (`Scraping/hanji_news.py`), from 漢珍知識網：報紙篇 through the 國立公共資訊圖書館
+proxy. The site's own addresses expire, so name a day, or up to 31 days, like this:
+
+```
+https://ddnews-nlpi-edu-tw.ers.nlpi.edu.tw/1896-06-17
+https://ddnews-nlpi-edu-tw.ers.nlpi.edu.tw/1896-06-17..1896-06-23
+```
+
+A browser window opens and signs in at the library's portal with `NLPI_USERNAME` (library card
+number) and `NLPI_PASSWORD` from `.env`. Without them, or if they're turned down, sign in in that
+window and open 臺灣日日新報暨漢文日日新報整合平台; the download then starts by itself. Cookies are
+kept in `.hanji_profile/`. Each day becomes
+one source with one JPEG per newspaper page. **No OCR is run.** The pages are searchable by the
+database's own article titles, authors and keywords (`pages.catalog_text`, shown as
+**Catalog**), not by article body text. The `reindex_*.py` scripts skip these pages.
+
+To collect a long run, set `HANJI_NEWS_DIR` in `.env` to a folder with room (about 5 MB a page,
+0.5-1 TB for everything), then:
+
+```bash
+python download_newspaper.py      # resumable; --from / --to limit the dates
+python import_newspaper.py        # add what has arrived; run again whenever you like
+```
+
+Scans stay in that folder as `1896/1896-06/1896-06-17/`, and the app shows them from there. The
+library gets one source per month in the topic 臺灣日日新報. The home page's list leaves
+finished newspaper sources out unless that topic is picked; Browse always has them.
+
 **Uploads.** `POST /upload-ocr` accepts JPG, PNG, WebP, TIFF, and PDF, capped at 50 MB per
 file, and streams them to `uploads/source_<id>/`. PDFs are rasterized page by page at 2×
 scale with PyMuPDF; images are used as-is. The resulting pages go through the same OCR
@@ -94,30 +141,82 @@ call. If saving fails partway, the directory and the `sources` row are both roll
 
 `docker-compose.yml` runs [vLLM](https://github.com/vllm-project/vllm) serving
 `tencent/HunyuanOCR`, exposing an OpenAI-compatible API on port **9000**.
-`HunyuanOCR.py` is the client: it base64-encodes a page and asks the model, in Chinese, to
-transcribe vertical, horizontal, printed, and handwritten text in reading order as
-Traditional Chinese, preserving line breaks and marking uncertain characters with `[ ]`.
+`HunyuanOCR.py` is the client: it scales every page so its longest side is 2,000 px, sends it
+with a one-line prompt (`提取图中的文字。`, "extract the text in the image"), and returns the text
+in the characters the model read. If the model loops until the output limit, the page is read
+once more with a slightly higher repetition penalty.
 
-Genealogy scans are frequently too large for the model's encoder cache. Rather than
-failing, the client parses the token-overflow error, computes the scale factor that would
-fit, shrinks the image, and retries — up to 5 attempts.
+A page can still be too large for the model's encoder cache. Rather than failing, the client
+parses the token-overflow error, computes the scale factor that would fit, shrinks the image,
+and retries — up to 5 attempts.
 
 ### OCR (`PaddleOCRVL/`)
 
 A third engine, stored in `pages.paddleocr_text`. `docker-compose.yml` runs the official
-two-container PaddleOCR-VL-1.6 deployment, using the images built for Blackwell (sm120)
+two-container PaddleOCR-VL-1.8 deployment, using the images built for Blackwell (sm120)
 GPUs: a vLLM server for the 0.9B PaddleOCR-VL recognizer, and the document pipeline, which
-finds each text block with PP-DocLayoutV3, reads it with the recognizer, and returns the
+finds each text block with PP-DocLayoutV4, reads it with the recognizer, and returns the
 blocks in reading order. The pipeline serves `POST /layout-parsing` on port **9200**.
 `PaddleOCRVL.py` is the client; it joins the text blocks into the page text.
 
-Every new page is sent to all three engines at once. A TongGuOCR or PaddleOCR-VL failure
-leaves that engine's column NULL instead of failing the source; `reindex_tongguocr.py` and
-`reindex_paddleocr.py` fill in any NULL pages later and can be stopped and re-run.
+Every new page is sent to these three and PP-OCRv6 at once. A failure in any but HunyuanOCR
+leaves that engine's column NULL instead of failing the source; `reindex_tongguocr.py`,
+`reindex_paddleocr.py` and `reindex_engine.py` fill in any NULL pages later and can be
+stopped and re-run.
+`reindex_hunyuan.py` reads again the pages where HunyuanOCR found almost nothing but
+PaddleOCR-VL found plenty, and keeps the old text if the new reading is no better; `--all`
+reads every page again.
+
+All three GPU engines working at once need more than 16 GB, and TongGuOCR is the slowest. For
+a long queue, set `SKIP_TONGGUOCR=1` in `.env` and restart the app: new books are read
+without it (pages rotated in the viewer still get it). Once the queue is done and
+those two have stopped for being idle, run `python reindex_tongguocr.py` to add the
+TongGuOCR text and the word positions the viewer uses.
+
+To re-read the whole library with PaddleOCR-VL (e.g. after a model upgrade), give it the
+GPU to itself and use `docker-compose.reindex.yml`. One pipeline server handles one page
+at a time and leaves the recognizer mostly idle, so this runs five of them (ports
+9200–9204) sharing one vLLM server, about twice as fast (~1.5 s/page on the 5060 Ti):
+
+```bash
+cd PaddleOCRVL && docker compose -f docker-compose.yml -f docker-compose.reindex.yml up -d && cd ..
+python reindex_paddleocr.py --redo --workers 10 --urls http://127.0.0.1:9200,http://127.0.0.1:9201,http://127.0.0.1:9202,http://127.0.0.1:9203,http://127.0.0.1:9204
+cd PaddleOCRVL && docker compose -f docker-compose.yml -f docker-compose.reindex.yml down
+```
+
+`--redo` replaces each page's text as it goes (search keeps working) and resumes after
+the last finished page if stopped; `--restart` starts over. Take the extra containers
+down afterwards: the app's idle monitor only stops the two in `docker-compose.yml`.
+
+### OCR (`PPOCRv6/` and `GlossTrace/`)
+
+Two engines added after a test on 100 pages of this library (`ocr_eval/new_models/`). The
+first three together found 91.9% of the text on those pages; with these two, 94.2%, and
+82.9% instead of 76.8% on charts. Each is a container running `ocr_page_server.py` next to
+its own `reader.py`.
+
+- **PP-OCRv6** (`pages.ppocr_text`, port **9400**) runs on the CPU. It finds and reads single
+  lines, and `reader.py` puts them in right-to-left column order. Every line's box is kept
+  in `pages.ppocr_layout`. New pages are read by it along with the others.
+- **GlossTrace** (`pages.glosstrace_text`, port **9500**), a PaddleOCR-VL fine-tune for old
+  books, runs on the GPU. It doesn't fit beside the other engines, so new pages don't get
+  it; run `python reindex_engine.py glosstrace --stop-when-done` once the queue is done. Its
+  model goes in `GlossTrace/model/` (`snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B` on
+  ModelScope, 1.8 GB).
+
+`python reindex_all.py` brings the whole library up to date: PP-OCRv6 on the CPU, and
+HunyuanOCR (every page, current settings), GlossTrace and TongGuOCR (missing pages) taking
+turns on the GPU. It can be stopped and re-run, and `python reindex_all.py status` shows what is left.
+
+To use the GPU while it runs, `python reindex_all.py pause` (or `pause_reindex.bat`) lets it
+finish the pages it is on, frees the card and says when that is done; `resume` (or
+`resume_reindex.bat`) lets it carry on. A pause ends by itself after 4 hours (`--hours`).
+Anyone else who needs the card can hold their own with `--name`: work resumes once every
+pause has ended and the card is empty.
 
 ### Freeing the GPU when idle (`ocr_engines.py`)
 
-Running, the three engines hold about 13 GB of GPU 0 whether or not they're reading
+Running, the three main GPU engines hold about 13 GB of GPU 0 whether or not they're reading
 anything. So the app starts each engine only when a page needs it (`docker compose up -d`
 for the two container sets, `TongGuOCR/start_server.sh` through WSL for TongGuOCR) and
 stops it again after `OCR_IDLE_MINUTES` without use (default 10; `0` never stops them).
@@ -225,17 +324,18 @@ cp .env.example .env      # Windows: copy .env.example .env
 |---|---|---|
 | `FAMILYSEARCH_USERNAME` / `FAMILYSEARCH_PASSWORD` | `Scraping/FamilySearch.py` | Your FamilySearch account |
 | `MCR_USERNAME` / `MCR_PASSWORD` | `Scraping/MCR.py` | SCCL library card number and PIN |
+| `NLPI_USERNAME` / `NLPI_PASSWORD` | `Scraping/hanji_news.py` | 國立公共資訊圖書館 card number and password (optional) |
 
 `.env` is gitignored. A real environment variable takes precedence over the file, so you
 can override a single value from the shell without editing it.
 
-These are only read when a scraper actually runs. Uploading files, searching, and ZtZupu
-and 23mofang scraping all work with no `.env` at all — a missing credential raises a clear error at
+These are only read when a scraper actually runs. Uploading files, searching, and ZtZupu,
+23mofang, NLC and Taiwan Historica scraping all work with no `.env` at all — a missing credential raises a clear error at
 scrape time rather than blocking startup.
 
 ### 3. Download the Camoufox browser
 
-The FamilySearch, MyChinaRoots and 23mofang scrapers drive a real browser, which is a separate
+The FamilySearch, MyChinaRoots, 23mofang and NLC scrapers drive a real browser, which is a separate
 download from the pip package:
 
 ```bash

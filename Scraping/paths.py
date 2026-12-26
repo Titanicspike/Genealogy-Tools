@@ -11,7 +11,10 @@ to returning the raw path for anything outside the mounted roots.
 
 import os
 
+from dotenv import load_dotenv
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
 SCRAPE_ROOT = os.path.join(PROJECT_ROOT, "Scraping")
 
 # One directory per source site, matching the categories in categorize_url().
@@ -19,6 +22,11 @@ FAMILYSEARCH_DIR = os.path.join(SCRAPE_ROOT, "FamilySearch")
 MCR_DIR = os.path.join(SCRAPE_ROOT, "MCR")
 ZTZUPU_DIR = os.path.join(SCRAPE_ROOT, "ztzupu")
 MOFANG_DIR = os.path.join(SCRAPE_ROOT, "23mofang")
+NLC_DIR = os.path.join(SCRAPE_ROOT, "NLC")
+TAIWAN_HISTORICA_DIR = os.path.join(SCRAPE_ROOT, "TaiwanHistorica")
+# The newspaper runs to about a terabyte, so it can live on another drive (set in
+# .env); main.py serves this folder on its own mount.
+HANJI_NEWS_DIR = os.path.abspath(os.environ.get("HANJI_NEWS_DIR") or os.path.join(SCRAPE_ROOT, "HanjiNews"))
 
 
 def book_dir(base: str, folder_name: str) -> str:

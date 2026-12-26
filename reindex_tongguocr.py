@@ -20,6 +20,7 @@ import sys
 import time
 
 import ocr_engines
+import reindex_pause
 from TongGuOCR import TongGuOCR
 
 # Same database the app uses (database.DB_PATH), resolved from this file so the
@@ -49,6 +50,9 @@ def main():
     # Page text is Chinese; don't let a non-UTF-8 console crash the run.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+    if reindex_pause.holders():
+        print("The re-index is paused; see reindex_all.py status.")
+        sys.exit(reindex_pause.EXIT_CODE)
     # Starts the engine if the app's idle monitor stopped it.
     ocr_engines.ensure_running("tongguocr")
 
@@ -66,7 +70,8 @@ def main():
     pending = db.execute("""
         SELECT id, image_path, tongguocr_text IS NULL AS needs_text
         FROM pages
-        WHERE tongguocr_text IS NULL OR tongguocr_layout IS NULL
+        WHERE (tongguocr_text IS NULL OR tongguocr_layout IS NULL)
+          AND source_id NOT IN (SELECT id FROM sources WHERE category = 'HanjiNews')
         ORDER BY needs_text ASC, id
     """).fetchall()
     if args.limit is not None:
@@ -80,6 +85,10 @@ def main():
     elapsed = {True: 0.0, False: 0.0}
     count = {True: 0, False: 0}
     for index, (page_id, image_path, needs_text) in enumerate(pending, start=1):
+        if reindex_pause.holders():
+            print("Paused.")
+            db.close()
+            sys.exit(reindex_pause.EXIT_CODE)
         needs_text = bool(needs_text)
         if not os.path.isfile(image_path):
             print(f"[{index}/{total}] page {page_id}: image missing, skipped: {image_path}")

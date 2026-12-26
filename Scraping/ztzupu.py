@@ -97,7 +97,7 @@ async def getImage(session, slots, url, num, saveDir, on_saved=None):
             await asyncio.sleep(delay)
     raise DownloadError(f"{url} failed after {MAX_ATTEMPTS} attempts ({last_error})")
 
-async def imageManager(imageUrls, saveDir, on_saved=None, on_total=None):
+async def imageManager(imageUrls, saveDir, on_saved=None, on_total=None, proxy=None):
     """Download every page; returns how many were blocked and skipped.
 
     Each blocked page lowers the total reported through on_total, so progress
@@ -116,7 +116,7 @@ async def imageManager(imageUrls, saveDir, on_saved=None, on_total=None):
                 on_total(total - blocked)
         return saved
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(proxy=proxy) as session:
         results = await asyncio.gather(
             *[fetch(url, n) for n, url in enumerate(imageUrls)],
             return_exceptions=True,
@@ -130,7 +130,7 @@ async def imageManager(imageUrls, saveDir, on_saved=None, on_total=None):
         raise DownloadError(f"All {total} pages are blocked by the site")
     return blocked
 
-def main(zupuIds, savePath = ZTZUPU_DIR, on_total=None, on_saved=None):
+def main(zupuIds, savePath = ZTZUPU_DIR, on_total=None, on_saved=None, proxy=None):
     """Scrape each book id in zupuIds; returns the directory saved for each.
 
     on_total(n), if given, is called with a book's page count before its
@@ -139,7 +139,7 @@ def main(zupuIds, savePath = ZTZUPU_DIR, on_total=None, on_saved=None):
     saved_dirs = []
     for zupuId in zupuIds:
         url = f'http://www.ztzupu.com/ztzupu/zpzoom/id/{zupuId}.html'
-        response = requests.get(url, timeout=60)
+        response = requests.get(url, timeout=60, proxies={"http": proxy, "https": proxy} if proxy else None)
         response.raise_for_status()
         mainPage = BeautifulSoup(response.text, 'html.parser')
 
@@ -153,7 +153,7 @@ def main(zupuIds, savePath = ZTZUPU_DIR, on_total=None, on_saved=None):
         if on_total:
             on_total(len(imageUrls))
         blocked = asyncio.run(
-            imageManager(imageUrls, fullSavePath, on_saved, on_total), loop_factory=LOOP_FACTORY
+            imageManager(imageUrls, fullSavePath, on_saved, on_total, proxy), loop_factory=LOOP_FACTORY
         )
         skipped = f", skipped {blocked} blocked" if blocked else ""
         print(f"Finished scraping {name}{skipped}")

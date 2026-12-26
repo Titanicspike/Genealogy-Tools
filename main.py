@@ -8,13 +8,14 @@ for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 import library
-from library import OCR_ENGINES, chunked, highlight_segments, list_topics as fetch_topics, search_variants
+from library import SEARCH_TEXTS, chunked, highlight_segments, list_topics as fetch_topics, search_variants
 from pydantic import BaseModel
+import io
 import os
 import json
 import shutil
@@ -22,12 +23,14 @@ import uuid
 import tempfile
 import zipfile
 import asyncio
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Literal
 from PIL import Image, ImageOps
 from database import init_db, get_db, clear_db, fail_interrupted_sources
 import ocr_engines
+import downloads
+from Scraping.paths import HANJI_NEWS_DIR
+from Scraping.sites import categorize_url, normalize_source_url
 from tasks import PAGE_OCR_CONCURRENCY, image_files, ocr_page, process_downloaded_source, process_jiapu_source, process_uploaded_files, progress
 import re
 from contextlib import asynccontextmanager
@@ -61,35 +64,11 @@ if os.path.exists("HunyuanOCR"):
     app.mount("/hocr", StaticFiles(directory="HunyuanOCR"), name="hocr_images")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploaded_files")
+# May be on another drive, and may not exist until the first download.
+app.mount("/newspaper", StaticFiles(directory=HANJI_NEWS_DIR, check_dir=False), name="newspaper_images")
 
-def normalize_source_url(url: str) -> str:
-    """Links copied from an address bar often lack the scheme
-    ("www.familysearch.org/ark:/..."). Assume https so the link is still
-    recognized and the scraper gets a URL it can open."""
-    url = url.strip()
-    if url and "://" not in url:
-        url = "https://" + url
-    return url
-
-
-def categorize_url(url: str) -> str:
-    url = normalize_source_url(url)
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-    except ValueError:
-        return "Unknown"
-    if parts.scheme in ("http", "https"):
-        for domain, category in (
-            ("familysearch.org", "FamilySearch"), ("mychinaroots.com", "MyChinaRoots"),
-            ("mychinarootslibrary.com", "MyChinaRoots"),
-            ("mychinarootslibrary-com.rpa.sccl.org", "MyChinaRoots"), ("ztzupu.com", "ZtZupu"),
-            ("23mofang.com", "23mofang"),
-        ):
-            if host == domain or host.endswith("." + domain):
-                return category
-    return "Unknown"
-
+# The most results one search shows; a common word can match thousands of newspaper pages.
+MAX_SEARCH_RESULTS = 300
 
 def get_image_url(image_path: str) -> str:
     if not image_path:
@@ -105,6 +84,7 @@ def get_image_url(image_path: str) -> str:
         os.path.abspath("CamoufoxScraping").replace('\\', '/'): "/camoufox",
         os.path.abspath("HunyuanOCR").replace('\\', '/'): "/hocr",
         os.path.abspath(UPLOAD_DIR).replace('\\', '/'): "/uploads",
+        HANJI_NEWS_DIR.replace('\\', '/'): "/newspaper",
     }
 
     for root, prefix in roots.items():
@@ -113,6 +93,15 @@ def get_image_url(image_path: str) -> str:
             return f"{prefix}/{rel_path}"
 
     return normalized
+
+def get_thumbnail_url(page_id: int, image_path: str) -> str:
+    """A small image for lists. Newspaper scans (5 MB, 76 megapixels) get a real
+    thumbnail; other pages are shown from the scan itself."""
+    folder = HANJI_NEWS_DIR.replace('\\', '/') + "/"
+    if (image_path or "").replace('\\', '/').startswith(folder):
+        return f"/api/pages/{page_id}/thumbnail"
+    return get_image_url(image_path)
+
 
 # Every OCR engine's page text, as (label shown in results, pages column).
 # Search matches a page if a query appears in any of them.
@@ -164,8 +153,8 @@ def progress_view(source: dict) -> dict | None:
     }
 
 
-async def fetch_sources(db, topic_id=None, status="", category="", text="", sort="newest"):
-    sources = await library.list_sources(db, topic_id, status, category, text, sort)
+async def fetch_sources(db, topic_id=None, status="", category="", text="", sort="newest", hide_category=""):
+    sources = await library.list_sources(db, topic_id, status, category, text, sort, hide_category=hide_category)
 
     # The first page's image, for a thumbnail on the sources page.
     first_ids = [source["first_page_id"] for source in sources if source["first_page_id"]]
@@ -178,7 +167,8 @@ async def fetch_sources(db, topic_id=None, status="", category="", text="", sort
 
     for source in sources:
         source["progress"] = progress_view(source)
-        source["thumbnail_url"] = get_image_url(first_images.get(source["first_page_id"], ""))
+        source["thumbnail_url"] = get_thumbnail_url(
+            source["first_page_id"], first_images.get(source["first_page_id"], ""))
     return sources
 
 
@@ -646,7 +636,16 @@ async def get_sources(request: Request, topic_id: str | None = None):
 
     db = await get_db()
     try:
-        sources = await fetch_sources(db, selected_topic_id if filter_by_topic else None)
+        # Hundreds of newspaper months would bury the books here (and this list is
+        # polled), so they're listed only when their topic is picked.
+        hidden = 0
+        if not filter_by_topic:
+            cursor = await db.execute(
+                "SELECT COUNT(*) FROM sources WHERE category = 'HanjiNews' AND status = 'Completed'")
+            hidden = (await cursor.fetchone())[0]
+        sources = await fetch_sources(
+            db, selected_topic_id if filter_by_topic else None,
+            hide_category="" if filter_by_topic else "HanjiNews")
         topics = await fetch_topics(db)
     finally:
         await db.close()
@@ -657,6 +656,7 @@ async def get_sources(request: Request, topic_id: str | None = None):
         context={
             "request": request,
             "sources": sources,
+            "hidden_newspapers": hidden,
             "topics": topics,
             "selected_topic_id": selected_topic_id,
         },
@@ -684,6 +684,86 @@ async def browse_page(request: Request, topic_id: str | None = None):
             "selected_topic_id": parse_topic_id(topic_id),
         },
     )
+
+
+class DownloadInput(BaseModel):
+    links: str
+    folder: str = ""
+    retry_failed: bool = False
+    center: bool = False
+    proxies_only: bool | None = None  # None: DOWNLOAD_PROXIES_ONLY in .env
+
+
+@app.get("/downloads", response_class=HTMLResponse)
+async def downloads_page(request: Request):
+    """Download lists of books into a folder, with no OCR."""
+    return templates.TemplateResponse(
+        request=request,
+        name="downloads.html",
+        context={"request": request, "active_page": "downloads", "default_folder": downloads.DOWNLOADS_DIR,
+                 "proxies": downloads.proxies.configured(), "proxies_only": downloads.proxies.only_by_default()},
+    )
+
+
+def download_folder(folder: str) -> str:
+    """The folder to download into, made absolute; raises if it can't be used."""
+    folder = os.path.expandvars(os.path.expanduser(folder.strip().strip('"'))) or downloads.DOWNLOADS_DIR
+    if not os.path.isabs(folder):
+        raise HTTPException(400, "Give the folder's full path, like D:\\Jiapu or E:\\.")
+    drive = os.path.splitdrive(folder)[0]
+    if drive and not os.path.exists(drive + os.sep):
+        raise HTTPException(400, f"There's no {drive} drive. Plug in the drive, or check its letter.")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(400, f"Can't use {folder}: {exc.strerror or exc}")
+    return os.path.abspath(folder)
+
+
+@app.post("/api/downloads")
+async def api_start_download(body: DownloadInput):
+    links = downloads.parse_links(body.links)
+    if not links:
+        raise HTTPException(400, "Paste at least one link.")
+    job = downloads.start_job(links, download_folder(body.folder), body.retry_failed, body.center,
+                                body.proxies_only)
+    return job.view()
+
+
+@app.get("/api/downloads")
+async def api_list_downloads():
+    return [job.view() for job in reversed(list(downloads.jobs.values()))]
+
+
+@app.post("/api/downloads/{job_id}/stop")
+async def api_stop_download(job_id: str):
+    job = downloads.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "No such download.")
+    job.stop.set()
+    return job.view()
+
+
+@app.post("/api/downloads/pick-folder")
+async def api_pick_folder(initial: str = Form("")):
+    """Open a folder picker on this computer (the one running the app)."""
+    def pick():
+        import tkinter
+        from tkinter import filedialog
+        root = tkinter.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        try:
+            return filedialog.askdirectory(
+                parent=root, title="Download books into", mustexist=False,
+                initialdir=initial if os.path.isdir(initial) else downloads.DOWNLOADS_DIR)
+        finally:
+            root.destroy()
+    try:
+        folder = await asyncio.to_thread(pick)
+    except Exception as exc:  # no display, or tkinter isn't installed
+        raise HTTPException(501, f"Can't open a folder picker here ({exc}); type the folder's path instead.")
+    return {"folder": os.path.normpath(folder) if folder else ""}
 
 
 @app.get("/sources/table", response_class=HTMLResponse)
@@ -735,14 +815,14 @@ async def get_source_text(source_id: int, download: bool = False):
             raise HTTPException(status_code=404, detail="Source not found")
 
         cursor = await db.execute(
-            "SELECT ocr_text FROM pages WHERE source_id = ? ORDER BY id ASC",
+            "SELECT COALESCE(ocr_text, catalog_text) AS text FROM pages WHERE source_id = ? ORDER BY id ASC",
             (source_id,),
         )
         pages = await cursor.fetchall()
     finally:
         await db.close()
 
-    text = "\n\n".join(page["ocr_text"] or "" for page in pages).strip()
+    text = "\n\n".join(page["text"] or "" for page in pages).strip()
     headers = {}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="source-{source_id}-ocr.txt"'
@@ -767,7 +847,7 @@ async def add_page_details(results: list[dict], variants: list[str]):
 
     for result in results:
         result["page_number"], result["page_total"] = positions.get(result["id"], (None, None))
-        result["image_url"] = get_image_url(result["image_path"])
+        result["image_url"] = get_thumbnail_url(result["id"], result["image_path"])
         for match in result["matches"]:
             match["snippet"] = highlight_segments(match["text"], pattern, snippet=True)
             match["full"] = highlight_segments(match["text"], pattern, snippet=False)
@@ -791,7 +871,7 @@ async def search_page(request: Request, query: str = "", fuzzy: bool = False, to
             "active_page": "search",
             "topics": topics,
             "categories": categories,
-            "engines": [name for name, _ in OCR_ENGINES],
+            "engines": [name for name, _ in SEARCH_TEXTS],
             "selected_topic_id": parse_topic_id(topic_id),
             "query": query,
             "fuzzy": fuzzy,
@@ -840,6 +920,8 @@ async def search(
     finally:
         await db.close()
 
+    total, source_count = len(results), len({r["source_id"] for r in results})
+    results = results[:MAX_SEARCH_RESULTS]
     if full:
         await add_page_details(results, search_queries)
 
@@ -849,7 +931,8 @@ async def search(
         context={
             "request": request,
             "results": results,
-            "source_count": len({r["source_id"] for r in results}),
+            "total": total,
+            "source_count": source_count,
             "query": query,
             "fuzzy": fuzzy,
             "variant_count": len(search_queries),
@@ -883,9 +966,16 @@ async def image_viewer(
                 status_code=404,
             )
         cursor = await db.execute(
-            "SELECT id, image_path FROM pages WHERE source_id = ? ORDER BY id ASC", (source_id,)
+            "SELECT id, image_path, substr(catalog_text, 1, 60) AS heading FROM pages"
+            " WHERE source_id = ? ORDER BY id ASC", (source_id,)
         )
-        pages = [{"id": row["id"], "image_url": get_image_url(row["image_path"])} for row in await cursor.fetchall()]
+        pages = [
+            {"id": row["id"], "image_url": get_image_url(row["image_path"]),
+             "thumbnail_url": get_thumbnail_url(row["id"], row["image_path"]),
+             # Newspaper pages: "1896-06-17 第1版"
+             "label": (row["heading"] or "").split("\n")[0]}
+            for row in await cursor.fetchall()
+        ]
     finally:
         await db.close()
 
@@ -921,7 +1011,9 @@ async def get_page(page_id: int):
     db = await get_db()
     try:
         cursor = await db.execute(
-            "SELECT id, source_id, image_path, ocr_text, tongguocr_text, paddleocr_text, tongguocr_layout FROM pages WHERE id = ?",
+            "SELECT id, source_id, image_path, ocr_text, tongguocr_text, paddleocr_text, ppocr_text, glosstrace_text,"
+            " catalog_text, tongguocr_layout"
+            " FROM pages WHERE id = ?",
             (page_id,),
         )
         row = await cursor.fetchone()
@@ -944,8 +1036,33 @@ async def get_page(page_id: int):
         "hunyuan_text": row["ocr_text"],
         "tongguocr_text": row["tongguocr_text"],
         "paddleocr_text": row["paddleocr_text"],
+        "ppocr_text": row["ppocr_text"],
+        "glosstrace_text": row["glosstrace_text"],
+        "catalog_text": row["catalog_text"],
         "layout": layout,
     }
+
+def make_thumbnail(path: str) -> bytes:
+    with Image.open(path) as image:
+        image.thumbnail((360, 520))  # reads a JPEG at reduced size, so this is quick
+        output = io.BytesIO()
+        image.convert("RGB").save(output, "JPEG", quality=80)
+    return output.getvalue()
+
+
+@app.get("/api/pages/{page_id}/thumbnail")
+async def page_thumbnail(page_id: int):
+    db = await get_db()
+    try:
+        cursor = await db.execute("SELECT image_path FROM pages WHERE id = ?", (page_id,))
+        row = await cursor.fetchone()
+    finally:
+        await db.close()
+    if not row or not os.path.isfile(row["image_path"]):
+        raise HTTPException(404, "Page image is unavailable.")
+    data = await asyncio.to_thread(make_thumbnail, row["image_path"])
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
 
 def save_rotated_image(original: Path, target: Path, direction: str):
     transpose = Image.Transpose.ROTATE_90 if direction == "left" else Image.Transpose.ROTATE_270
@@ -974,7 +1091,7 @@ async def rotate_saved_page(db, page: dict, direction: str) -> Path:
         await asyncio.to_thread(save_rotated_image, original, target, direction)
         cursor = await db.execute(
             "UPDATE pages SET image_path=?, ocr_text=NULL, tongguocr_text=NULL, "
-            "tongguocr_layout=NULL, paddleocr_text=NULL WHERE id=? AND image_path=?",
+            "tongguocr_layout=NULL, paddleocr_text=NULL, ppocr_text=NULL, ppocr_layout=NULL, glosstrace_text=NULL WHERE id=? AND image_path=?",
             (str(target), page["id"], page["image_path"]),
         )
         if not cursor.rowcount:
@@ -996,8 +1113,8 @@ async def reindex_rotated_page(db, page_id: int, target: Path) -> bool:
         print(f"OCR failed for rotated page {page_id}: {exc}")
         return False
     await db.execute(
-        "UPDATE pages SET ocr_text=?, tongguocr_text=?, tongguocr_layout=?, paddleocr_text=? "
-        "WHERE id=? AND image_path=?", (*results, page_id, str(target)),
+        "UPDATE pages SET ocr_text=?, tongguocr_text=?, tongguocr_layout=?, paddleocr_text=?, "
+        "ppocr_text=?, ppocr_layout=? WHERE id=? AND image_path=?", (*results, page_id, str(target)),
     )
     await db.commit()
     return all(value is not None for value in results)

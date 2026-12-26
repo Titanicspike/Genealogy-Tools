@@ -1,0 +1,17 @@
+# PP-OCRv6 medium, on the CPU. Serves POST /ocr on host port 9400.
+# The two models (~140 MB) are downloaded to ~/.paddlex on first use.
+services:
+  ppocrv6:
+    build: .
+    image: genealogy-ppocrv6
+    container_name: ppocrv6
+    ports: ["127.0.0.1:9400:8080"]
+    environment:
+      WORKERS: ${PPOCR_WORKERS:-1}   # pages read at once; the re-index raises it
+      THREADS: ${PPOCR_THREADS:-4}   # CPU threads for each
+    volumes:
+      - ../ocr_page_server.py:/app/ocr_page_server.py:ro
+      - ./reader.py:/app/reader.py:ro
+      - ~/.paddlex:/root/.paddlex
+    init: true
+    restart: on-failure

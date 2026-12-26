@@ -165,11 +165,14 @@
             </div>
 
             <!-- Tabs -->
-            <div class="flex border-b border-slate-200 text-sm font-medium text-slate-500 px-2">
+            <div class="flex flex-wrap border-b border-slate-200 text-sm font-medium text-slate-500 px-2">
                 <button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="columns">By column</button>
                 <button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="tongguocr">TongGuOCR</button>
                 <button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="hunyuan">HunyuanOCR</button>
                 <button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="paddleocr">PaddleOCR-VL</button>
+                <button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="ppocr">PP-OCRv6</button>
+                <button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="glosstrace">GlossTrace</button>
+                {% if source.category == 'HanjiNews' %}<button class="tab whitespace-nowrap px-3 py-2 border-b-2 border-transparent hover:text-slate-800" data-tab="catalog">Catalog</button>{% endif %}
             </div>
             <div id="tab-body" class="flex-1 min-h-0 overflow-y-auto p-3 text-[15px]"></div>
             <div class="hidden lg:flex px-3 py-2 border-t border-slate-200 text-[11px] text-slate-500 gap-x-3 gap-y-1 flex-wrap">
@@ -279,12 +282,12 @@
             a.dataset.index = i;
             const img = document.createElement('img');
             img.loading = 'lazy';
-            img.src = page.image_url;
-            img.alt = `Page ${i + 1}`;
+            img.src = page.thumbnail_url;
+            img.alt = page.label || `Page ${i + 1}`;
             img.className = 'w-full aspect-[3/4] object-cover bg-slate-300';
             const label = document.createElement('div');
             label.className = 'text-[11px] text-slate-500 py-0.5 text-center';
-            label.textContent = i + 1;
+            label.textContent = page.label || i + 1;
             a.append(img, label);
             a.addEventListener('click', () => { hideGrid(); goTo(i); });
             return a;
@@ -755,7 +758,7 @@
             const notice = $('stage-notice');
             const page = state.page;
             let msg = '';
-            if (page && !page.layout) {
+            if (page && !page.layout && !page.catalog_text) {
                 msg = page.tongguocr_text == null
                     ? 'This page hasn’t been through TongGuOCR yet, so matches can’t be placed on the image. The re-index will add it.'
                     : 'Column positions for this page haven’t been added yet (the TongGuOCR re-index adds them), so matches are only highlighted in the text.';
@@ -890,7 +893,7 @@
 
         function textHasMatch() {
             const p = state.page;
-            return !!p && state.variants.some((v) => v && [p.hunyuan_text, p.tongguocr_text, p.paddleocr_text].some((t) => (t || '').includes(v)));
+            return !!p && state.variants.some((v) => v && [p.hunyuan_text, p.tongguocr_text, p.paddleocr_text, p.ppocr_text, p.glosstrace_text, p.catalog_text].some((t) => (t || '').includes(v)));
         }
 
         // Pin matches to the image. A column's characters sit evenly along its
@@ -1152,6 +1155,9 @@
                 hunyuan: { name: 'HunyuanOCR', text: page.hunyuan_text },
                 tongguocr: { name: 'TongGuOCR', text: page.tongguocr_text },
                 paddleocr: { name: 'PaddleOCR-VL', text: page.paddleocr_text },
+                ppocr: { name: 'PP-OCRv6', text: page.ppocr_text },
+                glosstrace: { name: 'GlossTrace', text: page.glosstrace_text },
+                catalog: { name: 'Catalog', text: page.catalog_text },
             }[state.tab];
             const text = engine.text;
             if (!text) {
@@ -1196,7 +1202,9 @@
         // ---------- Start ----------
         let initialTab = 'columns';
         try { initialTab = localStorage.getItem('viewer.tab') || initialTab; } catch (_) {}
-        setTab(['columns', 'tongguocr', 'hunyuan', 'paddleocr'].includes(initialTab) ? initialTab : 'columns');
+        // Newspaper pages have only the database's catalog text, so open on that.
+        if (document.querySelector('[data-tab="catalog"]')) initialTab = 'catalog';
+        setTab(['columns', 'tongguocr', 'hunyuan', 'paddleocr', 'ppocr', 'glosstrace', 'catalog'].includes(initialTab) ? initialTab : 'columns');
         if (!pages.length) {
             $('stage-loading').textContent = 'This source has no pages yet.';
         } else {

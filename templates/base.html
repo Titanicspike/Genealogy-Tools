@@ -25,7 +25,7 @@
         <div class="container mx-auto px-6 py-3 flex flex-wrap justify-between items-center gap-3">
             <a href="/" class="text-2xl font-bold tracking-tight">Jiapu Source Manager</a>
             <nav class="flex items-center gap-1 text-sm font-medium">
-                {% set nav = [("home", "/", "Home"), ("browse", "/browse", "Sources"), ("search", "/find", "Search")] %}
+                {% set nav = [("home", "/", "Home"), ("browse", "/browse", "Sources"), ("search", "/find", "Search"), ("downloads", "/downloads", "Downloads")] %}
                 {% for key, href, label in nav %}
                 <a href="{{ href }}"
                    class="px-3 py-1.5 rounded-lg transition-colors {% if active_page == key %}bg-white/20 text-white{% else %}text-indigo-100 hover:bg-white/10 hover:text-white{% endif %}">{{ label }}</a>

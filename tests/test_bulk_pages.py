@@ -43,7 +43,7 @@ def test_download_selected_pages(book):
 def test_rotate_selected_pages(book, monkeypatch):
     path, images = book
     async def fake_ocr(image_path):
-        return ("new", "t", None, "p")
+        return ("new", "t", None, "p", "6", "{}")
     monkeypatch.setattr(main, "ocr_page", fake_ocr)
     client = TestClient(main.app)
     url = lambda n: main.get_image_url(str(images[n]))

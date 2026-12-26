@@ -53,7 +53,8 @@ async def init_db():
         if "title_edited" not in columns:
             await db.execute("ALTER TABLE sources ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0")
         # What the website says about the book (hall name, ancestors, generation
-        # poem...), one fact per line. Only the 23mofang scraper fills it in.
+        # poem...), one fact per line. Only the 23mofang, NLC and
+        # Taiwan Historica scrapers fill it in.
         if "details" not in columns:
             await db.execute("ALTER TABLE sources ADD COLUMN details TEXT")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_sources_topic_id ON sources(topic_id)")
@@ -77,10 +78,19 @@ async def init_db():
             await db.execute("ALTER TABLE pages ADD COLUMN tongguocr_text TEXT")
         if "tongguocr_layout" not in page_columns:
             await db.execute("ALTER TABLE pages ADD COLUMN tongguocr_layout TEXT")
-        # Third engine: PaddleOCR-VL-1.6's page text. NULL until the page has
+        # Third engine: PaddleOCR-VL-1.8's page text. NULL until the page has
         # been through it (reindex_paddleocr.py fills in any that are missing).
         if "paddleocr_text" not in page_columns:
             await db.execute("ALTER TABLE pages ADD COLUMN paddleocr_text TEXT")
+        # PP-OCRv6's text and every line's box, and GlossTrace's text. NULL until read
+        # (reindex_engine.py fills in any that are missing).
+        for column in ("ppocr_text", "ppocr_layout", "glosstrace_text"):
+            if column not in page_columns:
+                await db.execute(f"ALTER TABLE pages ADD COLUMN {column} TEXT")
+        # Text the website itself gives for a page (a newspaper database's article
+        # titles, authors and keywords), searchable without OCR. NULL elsewhere.
+        if "catalog_text" not in page_columns:
+            await db.execute("ALTER TABLE pages ADD COLUMN catalog_text TEXT")
         # Source lists count each source's pages, and the viewer reads them by source.
         await db.execute("CREATE INDEX IF NOT EXISTS idx_pages_source_id ON pages(source_id)")
         await backfill_source_titles(db)

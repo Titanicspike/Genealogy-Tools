@@ -77,11 +77,13 @@
                 <td class="px-4 py-3">
                     <div class="font-medium tabular-nums">{{ "{:,}".format(source.page_count) }}</div>
                     {% if source.page_count %}
-                    <div class="flex gap-1 mt-1">
+                    <div class="grid grid-cols-3 gap-1 mt-1 w-max text-center">
                         {% for short, engine, count, tone in [
                             ("H", "HunyuanOCR", source.hunyuan_count, "bg-sky-50 text-sky-700"),
                             ("T", "TongGuOCR", source.tongguocr_count, "bg-amber-50 text-amber-700"),
                             ("P", "PaddleOCR-VL", source.paddleocr_count, "bg-violet-50 text-violet-700"),
+                            ("6", "PP-OCRv6", source.ppocr_count, "bg-emerald-50 text-emerald-700"),
+                            ("G", "GlossTrace", source.glosstrace_count, "bg-rose-50 text-rose-700"),
                         ] %}
                         <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded tabular-nums {{ tone if count == source.page_count else 'bg-slate-100 text-slate-500' }}"
                               title="{{ engine }}: {{ count }} of {{ source.page_count }} pages read">{{ short }} {% if count == source.page_count %}✓{% else %}{{ count }}{% endif %}</span>

@@ -24,6 +24,8 @@ def books(tmp_path, monkeypatch):
             INSERT INTO pages(source_id,image_path,ocr_text) VALUES (1,'a','陳');
             INSERT INTO pages(source_id,image_path,paddleocr_text) VALUES (2,'b','陈');
             INSERT INTO pages(source_id,image_path,tongguocr_text) VALUES (1,'c','東');
+            INSERT INTO pages(source_id,image_path,ppocr_text) VALUES (2,'d','鐵');
+            INSERT INTO pages(source_id,image_path,glosstrace_text) VALUES (2,'e','銅');
         """)
     monkeypatch.setattr(library, "load_confusion_map", lambda: {"陳": {"東": {"count": 2}}})
     return path
@@ -105,6 +107,8 @@ def test_scan_privacy_and_text_limit(books, monkeypatch):
     ("mychinarootslibrary-com.rpa.sccl.org/book/1", "MyChinaRoots"),
     ("www.ztzupu.com/book/1", "ZtZupu"),
     ("www.23mofang.com/ancestry/family/5ddb7fb75da740157e20c420", "23mofang"),
+    ("read.nlc.cn/allSearch/searchDetail?searchType=28&indexName=data_512&fid=027041309020042", "NLC"),
+    ("onlinearchives.th.gov.tw/0040737007010003", "TaiwanHistorica"),
     ("example.com/familysearch.org", "Unknown"),
     ("ftp://www.familysearch.org/x", "Unknown"),
 ])
@@ -147,3 +151,11 @@ def test_rename_source(books):
 
     assert client.post("/api/sources/1/title", json={"title": "  "}).status_code == 400
     assert client.post("/api/sources/99/title", json={"title": "x"}).status_code == 404
+
+
+def test_search_reads_the_newer_engines(books):
+    for query, page_id, engine in [("鐵", 4, "PP-OCRv6"), ("銅", 5, "GlossTrace")]:
+        result = asyncio.run(server.search(query))
+        assert [(r["page_id"], r["engines_matched"]) for r in result["results"]] == [(page_id, [engine])]
+        assert TestClient(main.app).get("/search", params=dict(query=query, layout="full")).status_code == 200
+        assert asyncio.run(main.get_page(page_id))[{4: "ppocr_text", 5: "glosstrace_text"}[page_id]] == query

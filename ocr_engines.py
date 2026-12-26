@@ -1,7 +1,7 @@
 """Start the OCR engines when a page needs them and stop them once idle.
 
-The three engines (HunyuanOCR's vLLM container, the two PaddleOCR-VL
-containers, and the TongGuOCR server in WSL) together hold ~14 GB of GPU 0
+HunyuanOCR's vLLM container, the two PaddleOCR-VL containers and the TongGuOCR
+server in WSL together hold ~14 GB of GPU 0
 while they're up, whether or not anything is being read. So instead of leaving
 them running:
 
@@ -30,6 +30,8 @@ from pathlib import Path
 
 import requests
 
+from ocr_cleanup import collapse_repetitions
+
 ROOT = Path(__file__).resolve().parent
 ACTIVITY_DIR = ROOT / ".ocr_activity"
 IDLE_SECONDS = float(os.environ.get("OCR_IDLE_MINUTES", "10")) * 60
@@ -40,6 +42,8 @@ CHECK_INTERVAL = 30
 HUNYUAN_URL = os.environ.get("HUNYUAN_URL", "http://127.0.0.1:9000")
 TONGGUOCR_URL = os.environ.get("TONGGUOCR_URL", "http://127.0.0.1:9100")
 PADDLEOCR_URL = os.environ.get("PADDLEOCR_URL", "http://127.0.0.1:9200")
+PPOCR_URL = os.environ.get("PPOCR_URL", "http://127.0.0.1:9400")
+GLOSSTRACE_URL = os.environ.get("GLOSSTRACE_URL", "http://127.0.0.1:9500")
 WSL_DISTRO = os.environ.get("TONGGUOCR_WSL_DISTRO", "Ubuntu")
 
 
@@ -146,6 +150,12 @@ ENGINES = {
     "paddleocr": Engine("paddleocr", PADDLEOCR_URL,
                         lambda: _compose("PaddleOCRVL", "up", "-d"), lambda: _compose("PaddleOCRVL", "stop")),
     "tongguocr": Engine("tongguocr", TONGGUOCR_URL, _start_tongguocr, _stop_tongguocr),
+    # On the CPU, so it runs beside the others.
+    "ppocr": Engine("ppocr", PPOCR_URL,
+                    lambda: _compose("PPOCRv6", "up", "-d"), lambda: _compose("PPOCRv6", "stop")),
+    # Doesn't fit on a 16 GB card beside the others; only reindex_engine.py uses it.
+    "glosstrace": Engine("glosstrace", GLOSSTRACE_URL,
+                         lambda: _compose("GlossTrace", "up", "-d"), lambda: _compose("GlossTrace", "stop")),
 }
 
 
@@ -153,12 +163,12 @@ def ensure_running(name: str) -> None:
     ENGINES[name].ensure_running()
 
 
-def ensure_all() -> None:
-    """Bring every engine up, one after another, before OCR runs them in parallel.
+def ensure_all(names: tuple[str, ...] = ("hunyuan", "paddleocr", "tongguocr")) -> None:
+    """Bring the engines up, one after another, before OCR runs them in parallel.
 
     HunyuanOCR first: its vLLM needs the largest contiguous share of free memory.
     """
-    for name in ("hunyuan", "paddleocr", "tongguocr"):
+    for name in names:
         try:
             ENGINES[name].ensure_running()
         except Exception as exc:  # the OCR call itself reports the failure
@@ -178,6 +188,20 @@ def in_use(name: str):
         with engine.lock:
             engine.busy -= 1
         engine.touch()
+
+
+def read_page(name: str, image_path: str) -> dict:
+    """Read one page with an engine served by ocr_page_server.py."""
+    with open(image_path, "rb") as image_file:
+        image_bytes = image_file.read()
+    with in_use(name):
+        # Generous: pages sent at once queue on the server.
+        response = requests.post(f"{ENGINES[name].url}/ocr", data=image_bytes, timeout=(10, 900))
+    if response.status_code != 200:
+        raise RuntimeError(f"{name} server error {response.status_code}: {response.text[:500]}")
+    result = response.json()
+    result["text"] = collapse_repetitions(result["text"])
+    return result
 
 
 def _monitor(stop_event: threading.Event) -> None:

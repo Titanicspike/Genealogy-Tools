@@ -1,4 +1,4 @@
-"""Run PaddleOCR-VL-1.6 over every page that has no PaddleOCR-VL text yet.
+"""Run PaddleOCR-VL-1.8 over every page that has no PaddleOCR-VL text yet.
 
 Fills pages.paddleocr_text, the third searchable index alongside HunyuanOCR's
 pages.ocr_text and TongGuOCR's pages.tongguocr_text. Safe to stop and re-run:
@@ -9,13 +9,27 @@ Pages are sent a few at a time: the pipeline server batches the text blocks of
 concurrent requests into one pass of the model, which is much faster than one
 page at a time.
 
+--redo reads every page again, e.g. after a model upgrade. Each page keeps its
+old text until the new text replaces it, so search keeps working throughout,
+and the last finished page id is saved so a stopped run resumes from there.
+
 Needs the PaddleOCR-VL containers running (cd PaddleOCRVL && docker compose up -d).
 
     python reindex_paddleocr.py            # all remaining pages
     python reindex_paddleocr.py --limit 20 # just the next 20
+    python reindex_paddleocr.py --redo     # every page, resuming a stopped redo
+    python reindex_paddleocr.py --redo --restart  # every page, from the first
+
+With the GPU to itself, start the three-pipeline setup and spread pages over it:
+
+    cd PaddleOCRVL && docker compose -f docker-compose.yml -f docker-compose.reindex.yml up -d
+    python reindex_paddleocr.py --redo --workers 12 \
+        --urls http://127.0.0.1:9200,http://127.0.0.1:9201,http://127.0.0.1:9202
 """
 
 import argparse
+import itertools
+import threading
 import os
 import sqlite3
 import sys
@@ -33,6 +47,23 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jiapu.db")
 
 SERVER_WAIT_SECONDS = 300
 
+# Last page id a --redo run finished; pages are written in id order.
+REDO_CHECKPOINT = os.path.join(os.path.dirname(DB_PATH), ".ocr_activity", "paddleocr_redo_last_id")
+
+
+def read_checkpoint() -> int:
+    try:
+        with open(REDO_CHECKPOINT) as f:
+            return int(f.read().strip())
+    except (FileNotFoundError, ValueError):
+        return 0
+
+
+def write_checkpoint(page_id: int) -> None:
+    os.makedirs(os.path.dirname(REDO_CHECKPOINT), exist_ok=True)
+    with open(REDO_CHECKPOINT, "w") as f:
+        f.write(str(page_id))
+
 
 def wait_for_server() -> bool:
     """True once the PaddleOCR-VL server answers, False if it stays down."""
@@ -49,8 +80,18 @@ class ServerDown(Exception):
     pass
 
 
+_urls = itertools.cycle([PaddleOCRVL.PADDLEOCR_URL])
+_urls_lock = threading.Lock()
+
+
+def next_url() -> str:
+    with _urls_lock:
+        return next(_urls)
+
+
 def ocr_page(row):
     page_id, image_path = row
+    base_url = next_url()
     if not os.path.isfile(image_path):
         return page_id, None, f"image missing: {image_path}"
     # The workers pull pages from a queue filled up front, so if the server
@@ -58,7 +99,7 @@ def ocr_page(row):
     # rather than race through every remaining page as a failure.
     for attempt in range(3):
         try:
-            return page_id, PaddleOCRVL.recognize(image_path), None
+            return page_id, PaddleOCRVL.recognize(image_path, base_url), None
         except requests.ConnectionError as exc:
             error = f"{type(exc).__name__}: {exc}"
             if not wait_for_server():
@@ -72,7 +113,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--limit", type=int, help="Process at most this many pages.")
     parser.add_argument("--workers", type=int, default=4, help="Pages in flight at once (default 4).")
+    parser.add_argument("--redo", action="store_true", help="Re-read every page, not just those without text.")
+    parser.add_argument("--urls", help="Comma-separated pipeline servers to spread pages over "
+                        "(default: PADDLEOCR_URL). See docker-compose.reindex.yml.")
+    parser.add_argument("--restart", action="store_true", help="With --redo: start from the first page again.")
     args = parser.parse_args()
+
+    global _urls
+    if args.urls:
+        _urls = itertools.cycle([u.strip().rstrip("/") for u in args.urls.split(",") if u.strip()])
 
     # Page text is Chinese; don't let a non-UTF-8 console crash the run.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -89,7 +138,15 @@ def main():
         db.execute("ALTER TABLE pages ADD COLUMN paddleocr_text TEXT")
         db.commit()
 
-    pending = db.execute("SELECT id, image_path FROM pages WHERE paddleocr_text IS NULL ORDER BY id").fetchall()
+    if args.redo:
+        after = 0 if args.restart else read_checkpoint()
+        if after:
+            print(f"Resuming redo after page {after}")
+        pending = db.execute("SELECT id, image_path FROM pages WHERE id > ?"
+            " AND source_id NOT IN (SELECT id FROM sources WHERE category = 'HanjiNews') ORDER BY id", (after,)).fetchall()
+    else:
+        pending = db.execute("SELECT id, image_path FROM pages WHERE paddleocr_text IS NULL"
+            " AND source_id NOT IN (SELECT id FROM sources WHERE category = 'HanjiNews') ORDER BY id").fetchall()
     if args.limit is not None:
         pending = pending[: args.limit]
     total = len(pending)
@@ -110,6 +167,9 @@ def main():
             else:
                 failed += 1
                 status = f"failed: {error}"
+            if args.redo:
+                # A failed page keeps its old text; the log line names it.
+                write_checkpoint(page_id)
             rate = (time.time() - started) / index
             print(f"[{index}/{total}] page {page_id}: {status} | ETA {(total - index) * rate / 3600:.1f} h")
     except ServerDown:

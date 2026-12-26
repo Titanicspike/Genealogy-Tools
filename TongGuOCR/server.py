@@ -39,6 +39,7 @@ os.chdir(TONGGUOCR_ROOT)
 
 import torch  # noqa: E402
 from PIL import Image, ImageOps  # noqa: E402
+from transformers import StoppingCriteria, StoppingCriteriaList  # noqa: E402
 from tongguocr import load_config, run_pipeline_on_image  # noqa: E402
 from tongguocr.layout import extract_line_bboxes  # noqa: E402
 # Private helpers of the pinned TongGuOCR checkout; reusing them shares the
@@ -46,6 +47,8 @@ from tongguocr.layout import extract_line_bboxes  # noqa: E402
 from tongguocr.ocr.preprocess import prepare_pil_image  # noqa: E402
 from tongguocr.ocr.relation_tokens import relation_tokens_to_newlines, strip_control_tokens  # noqa: E402
 from tongguocr.ocr.transformers_backend import _load_transformers_runtime  # noqa: E402
+
+from repetition import WINDOW, is_looping  # noqa: E402  (next to this file)
 
 HOST = os.environ.get("TONGGUOCR_HOST", "0.0.0.0")
 PORT = int(os.environ.get("TONGGUOCR_PORT", "9100"))
@@ -59,6 +62,46 @@ LOCK = threading.Lock()
 
 
 COLUMN_BATCH_SIZE = 16
+# Tokens generated between checks for a repetition loop.
+LOOP_CHECK_INTERVAL = 32
+
+
+class StopOnLoop(StoppingCriteria):
+    """End a block's generation once the model is stuck repeating itself.
+
+    Otherwise a stuck block runs to the 8192-token limit, over two minutes in
+    which every other page waits, for text collapse_repetitions then removes.
+    """
+
+    def __init__(self, prompt_length: int):
+        # The prompt is mostly one repeated image token, so leave it out.
+        self.prompt_length = prompt_length
+
+    def __call__(self, input_ids, scores, **kwargs):
+        generated = input_ids.shape[1] - self.prompt_length
+        looping = False
+        if generated % LOOP_CHECK_INTERVAL == 0:
+            looping = is_looping(input_ids[0, self.prompt_length:][-WINDOW:].tolist())
+            if looping:
+                LOGGER.info("Stopped a repetition loop after %s tokens", generated)
+        return torch.full((input_ids.shape[0],), looping, dtype=torch.bool, device=input_ids.device)
+
+
+def stop_loops(model) -> None:
+    """Make the model's single-image (block OCR) generation use StopOnLoop.
+
+    The pipeline calls model.generate itself and has no setting for this.
+    Batched column reads are already capped by _column_token_cap.
+    """
+    generate = model.generate
+
+    def generate_until_loop(*args, **kwargs):
+        input_ids = kwargs.get("input_ids")
+        if input_ids is not None and input_ids.shape[0] == 1 and "stopping_criteria" not in kwargs:
+            kwargs["stopping_criteria"] = StoppingCriteriaList([StopOnLoop(input_ids.shape[1])])
+        return generate(*args, **kwargs)
+
+    model.generate = generate_until_loop
 
 
 def _column_token_cap(bbox) -> int:
@@ -237,6 +280,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    backend = CONFIG["ocr"]["transformers"]
+    _, model = _load_transformers_runtime(backend["model_path"], backend.get("device", "cuda:0"))
+    stop_loops(model)  # the loaded model is cached, so the pipeline gets this one
     # Load both models up front so the first real request isn't slow.
     warmup = TONGGUOCR_ROOT / "weights" / "warmup.jpg"
     if warmup.is_file():

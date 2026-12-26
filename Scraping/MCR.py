@@ -96,32 +96,37 @@ async def download_book(api, headers, source_id, count, save_dir, on_image=None)
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def download_one(page, id, pathName, on_image=None, on_total=None) -> str:
+    """Download one book with a signed-in page; returns its directory."""
+    api = page.context.request
+    title, headers = await open_book(page, id)
+    response = await api.get(f"{API}/clan-pedigree/{id}/", headers=headers, timeout=REQUEST_TIMEOUT_MS)
+    if not response.ok:
+        raise RuntimeError(f"MyChinaRoots couldn't find book {id} (HTTP {response.status})")
+    book = await response.json()
+    if not book.get("user_has_full_access"):
+        raise RuntimeError(
+            "This MyChinaRoots account only has the free preview of this book "
+            f"({book.get('free_preview_images_count')} pages), so it can't be downloaded"
+        )
+    count = book["images_count"]
+    folder_name = SerializeFolderName(title)
+    print(f"Scraping {folder_name}: {count} pages")
+    fullSavePath = book_dir(pathName, folder_name)
+    if on_total:
+        on_total(count)
+    await download_book(api, headers, book["source_object_id"], count, fullSavePath, on_image)
+    print(f"Finished scraping {folder_name}")
+    return fullSavePath
+
+
 async def mainAsync(ids, pathName, on_image=None, on_total=None):
     saved_dirs = []
     async with AsyncCamoufox() as browser:
         page = await browser.new_page()
         await sign_in(page)
-        api = page.context.request
         for id in ids:
-            title, headers = await open_book(page, id)
-            response = await api.get(f"{API}/clan-pedigree/{id}/", headers=headers, timeout=REQUEST_TIMEOUT_MS)
-            if not response.ok:
-                raise RuntimeError(f"MyChinaRoots couldn't find book {id} (HTTP {response.status})")
-            book = await response.json()
-            if not book.get("user_has_full_access"):
-                raise RuntimeError(
-                    "This MyChinaRoots account only has the free preview of this book "
-                    f"({book.get('free_preview_images_count')} pages), so it can't be downloaded"
-                )
-            count = book["images_count"]
-            folder_name = SerializeFolderName(title)
-            print(f"Scraping {folder_name}: {count} pages")
-            fullSavePath = book_dir(pathName, folder_name)
-            if on_total:
-                on_total(count)
-            await download_book(api, headers, book["source_object_id"], count, fullSavePath, on_image)
-            print(f"Finished scraping {folder_name}")
-            saved_dirs.append(fullSavePath)
+            saved_dirs.append(await download_one(page, id, pathName, on_image, on_total))
     return saved_dirs
 
 def main(ids, pathName = MCR_DIR, on_image=None, on_total=None):

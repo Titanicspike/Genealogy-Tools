@@ -1,7 +1,7 @@
-"""Client for the PaddleOCR-VL-1.6 pipeline server (see docker-compose.yml).
+"""Client for the PaddleOCR-VL-1.8 pipeline server (see docker-compose.yml).
 
-The pipeline finds each text block on the page with PP-DocLayoutV3, reads every
-block with the PaddleOCR-VL-1.6 model, and returns the blocks in reading order.
+The pipeline finds each text block on the page with PP-DocLayoutV4, reads every
+block with the PaddleOCR-VL-1.8 model, and returns the blocks in reading order.
 """
 
 import base64
@@ -73,7 +73,7 @@ def blocks_to_text(blocks: list[dict]) -> str:
     return "\n\n".join(texts)
 
 
-def _parse(image_b64: str, use_layout_detection: bool) -> list[dict]:
+def _parse(image_b64: str, use_layout_detection: bool, base_url: str = PADDLEOCR_URL) -> list[dict]:
     """The pipeline's blocks for one image, in reading order."""
     payload = {
         "file": image_b64,
@@ -81,7 +81,7 @@ def _parse(image_b64: str, use_layout_detection: bool) -> list[dict]:
         "visualize": False,  # don't send back rendered layout images
         "useLayoutDetection": use_layout_detection,
     }
-    response = requests.post(f"{PADDLEOCR_URL}/layout-parsing", json=payload, timeout=REQUEST_TIMEOUT)
+    response = requests.post(f"{base_url}/layout-parsing", json=payload, timeout=REQUEST_TIMEOUT)
     try:
         body = response.json()
     except ValueError:
@@ -96,18 +96,24 @@ def _parse(image_b64: str, use_layout_detection: bool) -> list[dict]:
     ]
 
 
-def recognize(image_path: str) -> str:
-    """OCR one page and return its text ("" if the page has none)."""
+def recognize(image_path: str, base_url: str = PADDLEOCR_URL) -> str:
+    """OCR one page and return its text ("" if the page has none).
+
+    base_url picks the pipeline server; the bulk re-index runs several
+    (see docker-compose.reindex.yml).
+    """
     print("Starting PaddleOCR-VL for image:", image_path)
     image_b64 = base64.b64encode(_image_bytes(image_path)).decode("ascii")
     with ocr_engines.in_use("paddleocr"):
-        blocks = _parse(image_b64, use_layout_detection=True)
-        if not blocks:
+        text = blocks_to_text(_parse(image_b64, use_layout_detection=True, base_url=base_url))
+        if not text:
             # The layout detector finds nothing on some faint, low-contrast scans
-            # (grey grid-style lineage pages especially). Reading the whole page
-            # as one block is slower and loses block order, but beats no text.
-            blocks = _parse(image_b64, use_layout_detection=False)
-    text = collapse_repetitions(blocks_to_text(blocks))
+            # (grey grid-style lineage pages especially), and on dense grid
+            # charts it can call the whole page one table that then reads as
+            # empty. Reading the whole page as one block is slower and loses
+            # block order, but beats no text.
+            text = blocks_to_text(_parse(image_b64, use_layout_detection=False, base_url=base_url))
+    text = collapse_repetitions(text)
     print("PaddleOCR-VL Result:", text)
     return text
 

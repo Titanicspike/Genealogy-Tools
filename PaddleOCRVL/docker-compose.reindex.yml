@@ -1,0 +1,58 @@
+# Settings for a bulk re-index with PaddleOCR-VL alone on GPU 0 (HunyuanOCR and
+# TongGuOCR stopped). Layered on top of docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.reindex.yml up -d
+#
+# The API server runs one page through the pipeline at a time, leaving the vLLM
+# recognizer mostly idle, so this runs five pipeline instances (ports 9200-9204)
+# that share one vLLM server; reindex_paddleocr.py --urls spreads pages across
+# them. Afterwards, `docker compose -f docker-compose.yml -f
+# docker-compose.reindex.yml down` returns to the normal shared-card setup (the
+# app starts it again with docker-compose.yml alone when it next needs it).
+services:
+  paddleocr-vl-api:
+    volumes: !override
+      - ./pipeline_config.reindex.yaml:/home/paddleocr/pipeline_config.yaml:ro
+  paddleocr-vl-api-2:
+    extends: {file: docker-compose.yml, service: paddleocr-vl-api}
+    container_name: paddleocr-vl-api-2
+    depends_on:
+      paddleocr-vlm-server:
+        condition: service_healthy
+    ports: !override
+      - "9201:8080"
+    volumes: !override
+      - ./pipeline_config.reindex.yaml:/home/paddleocr/pipeline_config.yaml:ro
+  paddleocr-vl-api-3:
+    extends: {file: docker-compose.yml, service: paddleocr-vl-api}
+    container_name: paddleocr-vl-api-3
+    depends_on:
+      paddleocr-vlm-server:
+        condition: service_healthy
+    ports: !override
+      - "9202:8080"
+    volumes: !override
+      - ./pipeline_config.reindex.yaml:/home/paddleocr/pipeline_config.yaml:ro
+  paddleocr-vl-api-4:
+    extends: {file: docker-compose.yml, service: paddleocr-vl-api}
+    container_name: paddleocr-vl-api-4
+    depends_on:
+      paddleocr-vlm-server:
+        condition: service_healthy
+    ports: !override
+      - "9203:8080"
+    volumes: !override
+      - ./pipeline_config.reindex.yaml:/home/paddleocr/pipeline_config.yaml:ro
+  paddleocr-vl-api-5:
+    extends: {file: docker-compose.yml, service: paddleocr-vl-api}
+    container_name: paddleocr-vl-api-5
+    depends_on:
+      paddleocr-vlm-server:
+        condition: service_healthy
+    ports: !override
+      - "9204:8080"
+    volumes: !override
+      - ./pipeline_config.reindex.yaml:/home/paddleocr/pipeline_config.yaml:ro
+  paddleocr-vlm-server:
+    volumes: !override
+      - ./vllm_config.reindex.yml:/home/paddleocr/vllm_config.yml:ro

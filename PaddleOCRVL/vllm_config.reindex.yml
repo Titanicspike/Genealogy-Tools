@@ -1,0 +1,7 @@
+# vLLM settings for a bulk re-index with PaddleOCR-VL alone on GPU 0 (see
+# docker-compose.reindex.yml). Each of the five pipeline instances holds its
+# own layout detector on the same card, so vLLM takes 40%; its KV cache use
+# stays in single digits even so.
+gpu-memory-utilization: 0.4
+max-num-seqs: 256
+max-num-batched-tokens: 16384

@@ -48,9 +48,9 @@ def test_ocr_skips_blocked_pages(tmp_path, monkeypatch):
 
     read, saved = [], []
 
-    async def fake_ocr_page(path):
+    async def fake_ocr_page(path, use_tongguocr=True):
         read.append(path)
-        return ("text", None, None, None)
+        return ("text", None, None, None, None, None)
 
     async def fake_save_page(source_id, path, results):
         saved.append(path)

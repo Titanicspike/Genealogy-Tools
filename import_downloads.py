@@ -1,9 +1,10 @@
-"""Queue books downloaded with download_only.py for OCR in the running web app.
+"""Queue books downloaded with download_only.py or the Downloads tab for OCR in the running web app.
 
-Reads the manifest.json that download_only.py left next to the book folders.
-If those folders aren't already in Scraping/FamilySearch (say they're on the
-USB drive you brought home), each finished book is copied there first, since
-the viewer only serves images from under Scraping/. Then each book is added to
+Reads the manifest.json left next to the book folders. If those folders aren't
+already under Scraping/ (say they're on the USB drive you brought home), each
+finished book is copied into its website's folder there (Scraping/FamilySearch,
+Scraping/TaiwanHistorica...) first, since the viewer only serves images from
+under Scraping/. Then each book is added to
 the library with its original FamilySearch link and queued for OCR; the web
 app's source list shows progress as usual.
 
@@ -27,7 +28,8 @@ import sys
 
 import requests
 
-from Scraping.paths import FAMILYSEARCH_DIR
+from Scraping.paths import SCRAPE_ROOT
+from Scraping.sites import SITE_DIRS, categorize_url
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(PROJECT_ROOT, "jiapu.db")
@@ -69,6 +71,22 @@ def copy_book(source: str, destination: str) -> int:
     return copied
 
 
+def is_inside(path: str, root: str) -> bool:
+    path, root = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(root))
+    return path == root or path.startswith(root + os.sep)
+
+
+def books_to_import(books: dict):
+    """(link, book) for each book in the manifest. A link that held several
+    books (a 23mofang family) gives each of them, under its own link."""
+    for url, book in books.items():
+        if book.get("status") == "done" and book.get("parts"):
+            for part in book["parts"]:
+                yield part["url"], {**book, **part}
+        else:
+            yield url, book
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("downloads", help="folder holding manifest.json (or the manifest itself)")
@@ -86,7 +104,7 @@ def main():
     with open(manifest_path, encoding="utf-8") as f:
         books = json.load(f)["books"]
     topic_id = topic_id_for(args.topic) if args.topic else None
-    in_place = os.path.normcase(downloads_dir) == os.path.normcase(os.path.abspath(FAMILYSEARCH_DIR))
+    in_place = is_inside(downloads_dir, SCRAPE_ROOT)
 
     if not args.dry_run:
         try:
@@ -98,13 +116,20 @@ def main():
                      "Restart it, then run this again.")
 
     queued = skipped = failed = 0
-    for url, book in books.items():
+    for url, book in books_to_import(books):
         if book.get("status") != "done":
             print(f"Not downloaded ({book.get('status')}), skipping: {url}")
             skipped += 1
             continue
-        folder = os.path.join(FAMILYSEARCH_DIR, book["folder"])
-        if not in_place:
+        category = book.get("category") or categorize_url(url)
+        if category not in SITE_DIRS:
+            print(f"Not a supported website, skipping: {url}")
+            skipped += 1
+            continue
+        if in_place:
+            folder = os.path.join(downloads_dir, book["folder"])
+        else:
+            folder = os.path.join(SITE_DIRS[category], book["folder"])
             source = os.path.join(downloads_dir, book["folder"])
             if not os.path.isdir(source):
                 print(f"Folder missing, skipping: {source}")

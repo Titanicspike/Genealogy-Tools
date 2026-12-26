@@ -1,4 +1,7 @@
 {% from "partials/progress.html" import progress_line %}
+{% if hidden_newspapers %}
+    <li class="px-6 py-3 text-xs text-slate-500">{{ hidden_newspapers }} newspaper source{{ '' if hidden_newspapers == 1 else 's' }} not listed here. Pick the 臺灣日日新報 topic, or open Browse.</li>
+{% endif %}
 {% if sources %}
     {% for source in sources %}
     <li class="px-6 py-4 hover:bg-slate-50 transition-colors">
@@ -25,7 +28,7 @@
                     {% endif %}
                 </div>
                 {{ progress_line(source.progress) }}
-                {% if source.title and source.category != 'Upload' %}
+                {% if source.title and source.category not in ('Upload', 'HanjiNews') %}
                 <a href="{{ source.url }}" target="_blank" rel="noopener" class="text-xs text-slate-400 hover:text-indigo-600 hover:underline truncate mt-1" title="{{ source.url }}">{{ source.url }}</a>
                 {% endif %}
                 <select name="topic_id"

@@ -20,7 +20,7 @@ mcp = MCPServer("genealogy-tools", instructions=(
     "Search Chinese genealogy books (族譜) transcribed into Traditional Chinese. "
     "Search matches Simplified and Traditional forms. fuzzy=true includes OCR confusions. "
     "Try names recorded as 名/字/號/諱 and generation characters (字輩) shared by relatives. "
-    "Compare the three OCR readings and consult the scan when it matters. "
+    "Compare the OCR readings and consult the scan when it matters. "
     "Always cite page_id and give the viewer_url for findings."
 ))
 
@@ -148,7 +148,9 @@ async def get_page(page_id: int, engines: list[str] | None = None, include_image
 
 @mcp.tool()
 async def get_source_pages(source_id: int, start_page: int = 1, count: int = 10, engine: str = "HunyuanOCR"):
-    """Read up to 25 consecutive pages from one OCR engine, starting at page 1 or later."""
+    """Read up to 25 consecutive pages from one OCR engine, starting at page 1 or later.
+
+    Newspaper (HanjiNews) pages have no OCR; ask for engine "Catalog" to read their article list."""
     async with reader() as db:
         if not await library.get_source(db, source_id):
             raise ToolError(f"Unknown source_id {source_id}")
@@ -171,10 +173,43 @@ async def api(method, path, body=None):
 
 @mcp.tool()
 async def add_source(url: str, topic_id: int | None = None):
-    """Queue a book from a FamilySearch, MyChinaRoots, ZtZupu or 23mofang link and return
-    immediately. A 23mofang family link with several books adds a source for each. Scraping and OCR take minutes (about 4 extra
+    """Queue a book from a FamilySearch, MyChinaRoots, ZtZupu, 23mofang, National
+    Library of China (read.nlc.cn) or Taiwan Historica (onlinearchives.th.gov.tw) link
+    and return immediately. For Taiwan Historica, pass onlinearchives.th.gov.tw/<典藏號>. A 23mofang family link with
+    several books adds a source for each. Scraping and OCR take minutes (about 4 extra
     minutes for cold OCR engines). Check back with source_status."""
     return await api("POST", "/api/sources", dict(url=url, topic_id=topic_id))
+
+
+@mcp.tool()
+async def start_downloads(links: list[str], folder: str = "", retry_failed: bool = False,
+                          proxies_only: bool | None = None):
+    """Download books with no OCR into folder (a full path on the app's computer; empty means
+    Scraping/Downloads). links may mix supported sites; a bare Taiwan Historica 典藏號 works.
+    Each site opens one session for all its links. Finished links in that folder are skipped.
+    ZtZupu/23mofang/NLC/Taiwan Historica links download in parallel, one session per proxy in
+    DOWNLOAD_PROXIES; proxies_only skips this PC's own address (default: DOWNLOAD_PROXIES_ONLY).
+    Returns the job; check it with download_status."""
+    return await api("POST", "/api/downloads", dict(links="\n".join(links), folder=folder,
+                                                    retry_failed=retry_failed, proxies_only=proxies_only))
+
+
+@mcp.tool()
+async def download_status(job_id: str = ""):
+    """Progress of download jobs started since the app started (one job if job_id is given)."""
+    jobs = await api("GET", "/api/downloads")
+    if not job_id:
+        return jobs
+    job = next((j for j in jobs if j["id"] == job_id), None)
+    if job is None:
+        raise ToolError(f"No download job {job_id}")
+    return job
+
+
+@mcp.tool()
+async def stop_download(job_id: str):
+    """Stop a download job at its next page; stopped links resume when the list is run again."""
+    return await api("POST", f"/api/downloads/{job_id}/stop")
 
 
 @mcp.tool()

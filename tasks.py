@@ -11,18 +11,19 @@ from PIL import Image
 from HunyuanOCR.HunyuanOCR import extractText
 from TongGuOCR import TongGuOCR
 from PaddleOCRVL import PaddleOCRVL
+from PPOCRv6 import PPOCRv6
 import ocr_engines
 print(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 # Add CamoufoxScraping to the path so we can import the scrapers
 sys.path.append(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 
-from Scraping import FamilySearch, MCR, mofang, ztzupu
+from Scraping import FamilySearch, MCR, hanji_news, mofang, nlc, taiwan_historica, ztzupu
 from database import get_db
 
 # How many sources from one website may scrape at once, and separately how many
 # may be OCR'd at once. A source gives up its scraping slot as soon as its images
 # are downloaded, so the next one scrapes while it is still being read. Sources from
-# different websites (FamilySearch, MyChinaRoots, ZtZupu, 23mofang, uploads) run side by
+# different websites (FamilySearch, MyChinaRoots, ZtZupu, 23mofang, NLC, TaiwanHistorica, uploads) run side by
 # side; more from the same site wait in submission order with status 'Pending'.
 # One per site by default so each site sees a single browser or download burst.
 MAX_CONCURRENT_SOURCES_PER_SITE = max(1, int(os.environ.get("MAX_CONCURRENT_SOURCES_PER_SITE", "1")))
@@ -33,6 +34,12 @@ _ocr_slots: dict[str, asyncio.Semaphore] = {}
 # in flight read ~25% faster than 1 (26 vs 35 s/page), while 2 was no faster.
 # TongGuOCR reads one page at a time and queues the rest.
 PAGE_OCR_CONCURRENCY = max(1, int(os.environ.get("PAGE_OCR_CONCURRENCY", "4")))
+# Leave TongGuOCR out while adding books. The three engines don't fit on a 16 GB
+# card together when all are busy, and it is the slowest; run reindex_tongguocr.py
+# afterwards to fill in its text.
+SKIP_TONGGUOCR = os.environ.get("SKIP_TONGGUOCR", "").strip().lower() in {"1", "true", "yes", "on"}
+# Sources searched by the website's own catalog text; adding one starts no OCR.
+CATALOG_ONLY_CATEGORIES = {"HanjiNews"}
 
 
 # Live progress of sources being worked on, by source id. Jobs only live in
@@ -119,18 +126,38 @@ async def run_paddleocr(image_path: str) -> str | None:
         return None
 
 
-async def ocr_page(image_path: str) -> tuple:
-    """Read one page with all three engines: (Hunyuan, TongGuOCR text, TongGuOCR layout, PaddleOCR-VL)."""
+async def run_ppocr(image_path: str) -> tuple[str | None, str | None]:
+    """PP-OCRv6 (text, layout JSON) for a page, or (None, None) on failure, for reindex_engine.py to fill in."""
+    try:
+        return await asyncio.to_thread(PPOCRv6.recognize, image_path)
+    except Exception as exc:
+        print(f"PP-OCRv6 failed for {image_path}: {format_error(exc)}")
+        return None, None
+
+
+async def skip_engine() -> tuple[None, None]:
+    return None, None
+
+
+async def ocr_page(image_path: str, use_tongguocr: bool = True) -> tuple:
+    """Read one page with the engines: (Hunyuan, TongGuOCR text, TongGuOCR layout, PaddleOCR-VL,
+    PP-OCRv6 text, PP-OCRv6 layout).
+
+    Without TongGuOCR its two values are None, which reindex_tongguocr.py fills in later.
+    GlossTrace never runs here: it doesn't fit on the GPU beside the others, so reindex_engine.py adds its text.
+    """
     # Engines stopped for being idle are started one at a time first; starting
     # them all at once from the parallel calls below can starve one of memory.
-    await asyncio.to_thread(ocr_engines.ensure_all)
-    # The three engines are separate servers, so run them side by side.
-    ocr_text, (tongguocr_text, tongguocr_layout), paddleocr_text = await asyncio.gather(
+    engines = ("hunyuan", "paddleocr") + (("tongguocr",) if use_tongguocr else ()) + ("ppocr",)
+    await asyncio.to_thread(ocr_engines.ensure_all, engines)
+    # The engines are separate servers, so run them side by side.
+    ocr_text, (tongguocr_text, tongguocr_layout), paddleocr_text, (ppocr_text, ppocr_layout) = await asyncio.gather(
         asyncio.to_thread(extractText, image_path),
-        run_tongguocr(image_path),
+        run_tongguocr(image_path) if use_tongguocr else skip_engine(),
         run_paddleocr(image_path),
+        run_ppocr(image_path),
     )
-    return ocr_text, tongguocr_text, tongguocr_layout, paddleocr_text
+    return ocr_text, tongguocr_text, tongguocr_layout, paddleocr_text, ppocr_text, ppocr_layout
 
 
 def is_image_file(path: str) -> bool:
@@ -152,8 +179,8 @@ async def save_page(source_id: int, image_path: str, ocr_results: tuple):
     db = await get_db()
     try:
         await db.execute(
-            "INSERT INTO pages (source_id, image_path, ocr_text, tongguocr_text, tongguocr_layout, paddleocr_text)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO pages (source_id, image_path, ocr_text, tongguocr_text, tongguocr_layout, paddleocr_text,"
+            " ppocr_text, ppocr_layout) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (source_id, image_path, *ocr_results),
         )
         await db.commit()
@@ -189,7 +216,7 @@ async def ocr_pages(source_id: int, image_paths: "list[str] | asyncio.Queue"):
     async def read(image_path: str) -> tuple:
         async with slots:
             print(f"Processing {image_path}...")
-            return await ocr_page(image_path)
+            return await ocr_page(image_path, use_tongguocr=not SKIP_TONGGUOCR)
 
     async def save_in_order():
         while (item := await in_order.get()) is not None:
@@ -345,14 +372,14 @@ def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_s
                      on_details=None, on_books=None) -> str | None:
     """Scrape one book and return the directory its page images were saved in.
 
-    FamilySearch, MyChinaRoots and 23mofang download pages one after another and call
+    FamilySearch, MyChinaRoots, 23mofang, NLC and TaiwanHistorica download pages one after another and call
     on_image(path) as each is saved, so OCR can start right away. ZtZupu
     downloads pages in parallel, out of order, so its pages are only picked up
     from the returned directory once the whole book is downloaded.
 
     on_total(n) is called once the scraper knows how many pages the book has,
-    and on_saved() as ZtZupu saves each page. 23mofang also calls on_details(text)
-    with what the site says about the book, and on_books(urls) when the link is a
+    and on_saved() as ZtZupu saves each page. 23mofang, NLC and TaiwanHistorica also call on_details(text)
+    with what the site says about the book, and 23mofang on_books(urls) when the link is a
     family with several books, of which it then downloads only the first.
     """
     print(f"Running scraper for {category} with URL: {url}")
@@ -366,6 +393,13 @@ def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_s
         elif category == "23mofang":
             saved_dirs = mofang.main([url], on_image=on_image, on_total=on_total,
                                      on_details=on_details, on_books=on_books)
+        elif category == "NLC":
+            saved_dirs = nlc.main([url], on_image=on_image, on_total=on_total, on_details=on_details)
+        elif category == "TaiwanHistorica":
+            saved_dirs = taiwan_historica.main([url], on_image=on_image, on_total=on_total, on_details=on_details)
+        elif category == "HanjiNews":
+            saved_dirs = hanji_news.main([url], on_image=on_image, on_total=on_total,
+                                         on_details=on_details, on_books=on_books)
         else:
             print(f"Unknown category {category}")
             return None
@@ -395,7 +429,10 @@ async def process_jiapu_source(source_id: int, url: str, category: str):
 
     try:
         start_progress(source_id)
-        await _process_jiapu_source(source_id, url, category, scrape_done)
+        if category in CATALOG_ONLY_CATEGORIES:
+            await _process_catalog_source(source_id, url, category)
+        else:
+            await _process_jiapu_source(source_id, url, category, scrape_done)
     finally:
         scrape_done()
         progress.pop(source_id, None)
@@ -463,6 +500,58 @@ async def split_into_books(source_id: int, category: str, urls: list[str]):
         job = asyncio.create_task(process_jiapu_source(new_id, url, category))
         _extra_jobs.add(job)
         job.add_done_callback(_extra_jobs.discard)
+
+
+async def save_catalog_pages(source_id: int, image_dir: str):
+    """Add a downloaded day's pages with their catalog text, replacing any saved before."""
+    rows = [(source_id, path, text) for path, text in hanji_news.day_pages(image_dir)]
+    if not rows:
+        raise FileNotFoundError(f"No page catalog in {image_dir}")
+    db = await get_db()
+    try:
+        await db.execute("DELETE FROM pages WHERE source_id = ?", (source_id,))
+        await db.executemany(
+            "INSERT INTO pages (source_id, image_path, catalog_text) VALUES (?, ?, ?)", rows
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+
+async def _process_catalog_source(source_id: int, url: str, category: str):
+    """Scrape a source and save its pages with the site's text, without OCR."""
+    loop = asyncio.get_running_loop()
+
+    def on_total(total: int):
+        loop.call_soon_threadsafe(functools.partial(update_progress, source_id, download_total=total))
+
+    def on_image(image_path: str):
+        loop.call_soon_threadsafe(bump_progress, source_id, "downloaded")
+
+    def on_details(details: str):
+        asyncio.run_coroutine_threadsafe(set_source_details(source_id, details), loop).result()
+
+    def on_books(urls: list[str]):
+        asyncio.run_coroutine_threadsafe(split_into_books(source_id, category, urls), loop).result()
+
+    try:
+        await set_source_status(source_id, "Scraping")
+        image_dir = await asyncio.to_thread(
+            run_scraper_sync, category, url, on_image, on_total, None, on_details, on_books
+        )
+        await save_catalog_pages(source_id, image_dir)
+        await set_source_status(source_id, "Completed", f"臺灣日日新報 {os.path.basename(os.path.normpath(image_dir))}")
+    except Exception as e:
+        print(f"Failed to process source {source_id}: {e}")
+        db = await get_db()
+        try:
+            await db.execute(
+                "UPDATE sources SET status = 'Failed', error = ? WHERE id = ?",
+                (format_error(e), source_id),
+            )
+            await db.commit()
+        finally:
+            await db.close()
 
 
 async def _process_jiapu_source(source_id: int, url: str, category: str, scrape_done):
