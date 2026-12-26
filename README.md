@@ -29,9 +29,11 @@ OCR background tasks from holding write locks.
 **Concurrency:** Scraping and OCR are slow and synchronous, so they run as FastAPI
 background tasks and push their blocking work onto threads via `asyncio.to_thread`. The
 web server stays responsive, and the UI polls `/sources` every 5 seconds to show progress.
-Only one source per website runs at a time (`MAX_CONCURRENT_SOURCES_PER_SITE`, default 1),
+Only one source per website scrapes at a time (`MAX_CONCURRENT_SOURCES_PER_SITE`, default 1),
 so a FamilySearch book and a MyChinaRoots book run side by side, while a second FamilySearch
-book waits as `Pending`. Uploads count as their own site. These tasks live only in the
+book waits as `Pending`. It starts scraping as soon as the first has finished downloading,
+even if the first is still being OCR'd. OCR has its own queue with the same limit per website,
+so books that download faster than they are read don't pile onto the GPU. Uploads count as their own site. These tasks live only in the
 server process, so on startup any source left unfinished by a previous run is marked
 `Failed` and can be retried.
 
@@ -61,7 +63,8 @@ A source's `status` walks through `Pending` → `Scraping` → `Scraping + OCR` 
 → `Completed`, or lands on `Failed`. FamilySearch, MyChinaRoots and 23mofang report each page as it
 downloads, so OCR starts on the first page while the rest of the book is still downloading
 (`Scraping + OCR`). ZtZupu downloads pages in parallel and out of order, so its pages are
-OCR'd once the whole book is down. Uploads use `Saving upload` → `Preparing files` → `Running OCR`.
+OCR'd once the whole book is down. A book downloaded while an earlier one from its website is
+still being read shows `Waiting for OCR` until its turn. Uploads use `Saving upload` → `Preparing files` → `Running OCR`.
 The status column is how the UI reports progress, since the actual work happens out of band.
 
 ### Pipelines (`tasks.py`)

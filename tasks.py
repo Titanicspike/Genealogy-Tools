@@ -19,12 +19,15 @@ sys.path.append(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 from Scraping import FamilySearch, MCR, mofang, ztzupu
 from database import get_db
 
-# How many sources from one website may scrape/OCR at once. Sources from
+# How many sources from one website may scrape at once, and separately how many
+# may be OCR'd at once. A source gives up its scraping slot as soon as its images
+# are downloaded, so the next one scrapes while it is still being read. Sources from
 # different websites (FamilySearch, MyChinaRoots, ZtZupu, 23mofang, uploads) run side by
 # side; more from the same site wait in submission order with status 'Pending'.
 # One per site by default so each site sees a single browser or download burst.
 MAX_CONCURRENT_SOURCES_PER_SITE = max(1, int(os.environ.get("MAX_CONCURRENT_SOURCES_PER_SITE", "1")))
 _site_slots: dict[str, asyncio.Semaphore] = {}
+_ocr_slots: dict[str, asyncio.Semaphore] = {}
 # How many pages of one source are read at once. All three engines share one
 # GPU, so this only helps until the GPU is saturated: on an RTX 5060 Ti, 4 pages
 # in flight read ~25% faster than 1 (26 vs 35 s/page), while 2 was no faster.
@@ -61,10 +64,21 @@ def bump_progress(source_id: int, key: str, by: int = 1):
 
 
 def site_slots(category: str) -> asyncio.Semaphore:
-    """The semaphore limiting concurrent sources for one website (category)."""
+    """The semaphore limiting concurrent scrapes (or upload/import jobs) for one website (category)."""
     if category not in _site_slots:
         _site_slots[category] = asyncio.Semaphore(MAX_CONCURRENT_SOURCES_PER_SITE)
     return _site_slots[category]
+
+
+def ocr_slots(category: str) -> asyncio.Semaphore:
+    """The semaphore limiting how many of one website's scraped sources are OCR'd at once.
+
+    Without it, every book scraped while an earlier one is still being read
+    would add another PAGE_OCR_CONCURRENCY pages to the GPU's load.
+    """
+    if category not in _ocr_slots:
+        _ocr_slots[category] = asyncio.Semaphore(MAX_CONCURRENT_SOURCES_PER_SITE)
+    return _ocr_slots[category]
 
 
 def format_error(exc: Exception) -> str:
@@ -364,13 +378,27 @@ def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_s
         raise e
 
 async def process_jiapu_source(source_id: int, url: str, category: str):
-    """Scrape a book, then OCR its pages, once its website has a free slot."""
-    async with site_slots(category):
+    """Scrape a book once its website has a free slot, and OCR its pages.
+
+    The website's slot is held only while scraping, so the next book from that
+    site can start downloading while this one is still being OCR'd.
+    """
+    slot = site_slots(category)
+    await slot.acquire()
+    scraping = True
+
+    def scrape_done():
+        nonlocal scraping
+        if scraping:
+            scraping = False
+            slot.release()
+
+    try:
         start_progress(source_id)
-        try:
-            await _process_jiapu_source(source_id, url, category)
-        finally:
-            progress.pop(source_id, None)
+        await _process_jiapu_source(source_id, url, category, scrape_done)
+    finally:
+        scrape_done()
+        progress.pop(source_id, None)
 
 
 class OCRStopped(Exception):
@@ -437,11 +465,33 @@ async def split_into_books(source_id: int, category: str, urls: list[str]):
         job.add_done_callback(_extra_jobs.discard)
 
 
-async def _process_jiapu_source(source_id: int, url: str, category: str):
+async def _process_jiapu_source(source_id: int, url: str, category: str, scrape_done):
+    """Scrape and OCR one book, calling scrape_done() once the website is no longer in use."""
     loop = asyncio.get_running_loop()
     incoming: asyncio.Queue = asyncio.Queue()
     ocr_task: asyncio.Task | None = None
     first_image = True
+    scraped = False  # the scraper has finished
+    reading = False  # this source has its turn at OCR
+    status_lock = asyncio.Lock()
+
+    async def show_status(title: str | None = None):
+        # The scrape and the OCR turn advance independently, so work the status
+        # out from both, under a lock so an older one is never written last.
+        async with status_lock:
+            if scraped:
+                status = "Running OCR" if reading else "Waiting for OCR"
+            else:
+                status = "Scraping + OCR" if reading and not first_image else "Scraping"
+            await set_source_status(source_id, status, title)
+
+    async def read_pages():
+        """OCR the pages once earlier books from this website have been read."""
+        nonlocal reading
+        async with ocr_slots(category):
+            reading = True
+            await show_status()
+            await ocr_pages(source_id, incoming)
 
     async def accept_image(image_path: str):
         nonlocal first_image
@@ -451,7 +501,7 @@ async def _process_jiapu_source(source_id: int, url: str, category: str):
             first_image = False
             # The scrapers save each book into a directory named after it.
             title = os.path.basename(os.path.dirname(image_path))
-            await set_source_status(source_id, "Scraping + OCR", title)
+            await show_status(title)
         bump_progress(source_id, "downloaded")
         incoming.put_nowait(image_path)
 
@@ -486,17 +536,19 @@ async def _process_jiapu_source(source_id: int, url: str, category: str):
         finally:
             await db.close()
 
-        ocr_task = asyncio.create_task(ocr_pages(source_id, incoming))
+        ocr_task = asyncio.create_task(read_pages())
 
         # Run the synchronous scraper in a separate thread so it doesn't block the event loop
         image_dir = await asyncio.to_thread(
             run_scraper_sync, category, url, on_image, on_total, on_saved, on_details, on_books
         )
+        scraped = True
+        scrape_done()
 
         # Record the book's title from the directory the scraper returns.
         # normpath first so a trailing separator does not yield an empty name.
         title = os.path.basename(os.path.normpath(image_dir)) if image_dir else None
-        await set_source_status(source_id, "Running OCR", title)
+        await show_status(title)
         # The scrape is over, so whatever it saved is the book's full page count.
         if source_id in progress and progress[source_id]["download_total"] is None:
             update_progress(source_id, download_total=progress[source_id]["downloaded"])
@@ -517,6 +569,10 @@ async def _process_jiapu_source(source_id: int, url: str, category: str):
         # OCR's error is the real reason.
         if ocr_task and ocr_task.done() and not ocr_task.cancelled() and ocr_task.exception():
             e = ocr_task.exception()
+        elif ocr_task:
+            # Give up its turn at OCR first, so that can't overwrite 'Failed'.
+            ocr_task.cancel()
+            await asyncio.gather(ocr_task, return_exceptions=True)
         print(f"Failed to process source {source_id}: {e}")
         db = await get_db()
         try:
