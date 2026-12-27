@@ -30,14 +30,28 @@ from database import init_db, get_db, clear_db, fail_interrupted_sources
 import ocr_engines
 import downloads
 from Scraping.paths import HANJI_NEWS_DIR
-from Scraping.sites import categorize_url, normalize_source_url
-from tasks import PAGE_OCR_CONCURRENCY, image_files, ocr_page, process_downloaded_source, process_jiapu_source, process_uploaded_files, progress
+from Scraping.sites import categorize_url, check_source, normalize_source_url
+from tasks import PAGE_OCR_CONCURRENCY, image_files, ocr_page, process_downloaded_source, process_jiapu_source, process_uploaded_files, progress, start_saved_requests
 import re
 from contextlib import asynccontextmanager
 
 UPLOAD_DIR = "uploads"
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024
 ALLOWED_UPLOAD_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".pdf"}
+
+# How long the app runs before starting saved requests. If its port is taken, uvicorn
+# stops the app right after startup, and the requests are left for the next start.
+SAVED_REQUESTS_DELAY_S = 3
+
+
+async def add_saved_requests():
+    await asyncio.sleep(SAVED_REQUESTS_DELAY_S)
+    try:
+        if count := await start_saved_requests():
+            print(f"Queued {count} book(s) saved while the app was off.")
+    except Exception as exc:
+        print(f"Couldn't queue the saved books, so they stay saved for the next start: {exc}")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -48,7 +62,9 @@ async def lifespan(app: FastAPI):
         print(f"Marked {interrupted} interrupted source(s) as Failed; retry them from the source list.")
     # Stop OCR engines that sit idle, so their GPU memory is free between jobs.
     idle_monitor = ocr_engines.start_idle_monitor()
+    saved_requests = asyncio.create_task(add_saved_requests())
     yield
+    saved_requests.cancel()
     if idle_monitor:
         idle_monitor.set()
 
@@ -207,6 +223,9 @@ class SourceTitle(BaseModel):
 class SourceInput(BaseModel):
     url: str
     topic_id: int | None = None
+    # Part of a FamilySearch film, for film links with no groupId.
+    first_image: int | None = None
+    last_image: int | None = None
 
 
 class ImportInput(BaseModel):
@@ -519,11 +538,11 @@ async def api_source_status(source_id: int):
 
 @app.post("/api/sources")
 async def api_add_source(body: SourceInput, background_tasks: BackgroundTasks):
-    url = normalize_source_url(body.url)
-    category = categorize_url(url)
-    if category == "Unknown":
-        raise HTTPException(400, "Unsupported source website.")
-    return await queue_source(url, category, body.topic_id, background_tasks)
+    try:
+        url, category = check_source(body.url, body.first_image, body.last_image)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return await queue_source(url, category, body.topic_id, background_tasks, body.first_image, body.last_image)
 
 
 @app.post("/add-source", response_class=HTMLResponse)
@@ -538,13 +557,13 @@ async def add_source(
     return await get_sources(request, topic_id=topic_id)
 
 
-async def queue_source(url, category, selected_topic_id, background_tasks):
+async def queue_source(url, category, selected_topic_id, background_tasks, first_image=None, last_image=None):
     db = await get_db()
     try:
         await assert_topic_exists(db, selected_topic_id)
         cursor = await db.execute(
-            "INSERT INTO sources (url, category, status, topic_id) VALUES (?, ?, ?, ?)",
-            (url, category, "Pending", selected_topic_id)
+            "INSERT INTO sources (url, category, status, topic_id, first_image, last_image) VALUES (?, ?, ?, ?, ?, ?)",
+            (url, category, "Pending", selected_topic_id, first_image, last_image)
         )
         await db.commit()
         source_id = cursor.lastrowid

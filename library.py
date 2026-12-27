@@ -204,6 +204,29 @@ async def list_sources(
     return sources
 
 
+async def list_saved_requests(db, topic_id: int | None = None, category: str = "", text: str = "") -> list[dict]:
+    """Books add_source saved while the web app was off, in the order it will start them."""
+    if not await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name = 'saved_requests'"):
+        return []  # a database from before requests could be saved
+    query = """
+        SELECT r.id AS saved_request_id, r.url, r.category, r.topic_id, t.name AS topic_name,
+               r.first_image, r.last_image, r.created_at
+        FROM saved_requests r LEFT JOIN topics t ON r.topic_id = t.id
+        WHERE r.source_id IS NULL
+    """
+    params = []
+    if topic_id is not None:
+        query += " AND r.topic_id = ?"
+        params.append(topic_id)
+    if category:
+        query += " AND r.category = ?"
+        params.append(category)
+    if text.strip():
+        query += " AND r.url LIKE ?"
+        params.append(f"%{text.strip()}%")
+    return [dict(row) for row in await db.execute_fetchall(query + " ORDER BY r.id", params)]
+
+
 SNIPPET_CONTEXT = 70
 
 

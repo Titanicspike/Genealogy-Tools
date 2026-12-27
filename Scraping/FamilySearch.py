@@ -8,11 +8,11 @@ once to capture that list, and requests each image directly through the same
 browser session.
 
 Links come in two kinds, each with its own list request. Image-group links
-(?groupId=...) load /records/images/orchestration. Film links (a film image's
-ark, often ?i=<index>) load /search/filmdatainfo/film-data, which lists every
-image of the microfilm; a film can hold several catalogued books, but
-FamilySearch doesn't say which images belong to which, so the whole film is
-downloaded.
+(?groupId=...) load /records/images/orchestration, and only that book is
+downloaded. Film links (a film image's ark, often ?i=<index>) load
+/search/filmdatainfo/film-data, which lists every image of the microfilm; a
+film can hold several catalogued books, but this list doesn't say which images
+belong to which, so the whole film is downloaded, or the range of images asked for.
 """
 
 from camoufox.sync_api import Camoufox
@@ -113,16 +113,56 @@ def open_image_group(page, url):
                        " (if the viewer says the images are restricted, see download_only.py --center)")
 
 
+def film_apids(group):
+    """Every image of the film the group is on, in order; None if that isn't known.
+
+    For a book filmed with others the viewer returns the book alone, plus the
+    image IDs of each book on the film (siblingIdsWithChildren). The book's
+    place in that list has to match the item number in its naturalGroupId
+    ("007920654_022_M9M5-BSJ" is item 22), as a book missing from the list
+    would shift the numbers of those after it.
+    """
+    own = group["imageApids"]
+    siblings = group.get("siblingIdsWithChildren") or []
+    if group.get("childGroups") or not (siblings or group.get("parentGroupId")):
+        return own  # the group is the film
+    film = [apid for sibling in siblings for apid in sibling.get("childIds") or []]
+    if film == own:
+        return own
+    item = re.search(r"_(\d+)_", group.get("naturalGroupId") or "")
+    if item and 1 <= int(item.group(1)) <= len(siblings):
+        listed = siblings[int(item.group(1)) - 1]
+        if listed.get("parentId") == group.get("id") and listed.get("childIds") == own:
+            return film
+    return None
+
+
+def link_group_id(page_url):
+    return parse_qs(urlparse(page_url).query).get("groupId", [None])[0]
+
+
+def image_range(group, first, last):
+    """Images first to last of the film, with their numbers; either may be None."""
+    film = film_apids(group)
+    if film is None:
+        raise RuntimeError("Can't tell where this link's images are on the film, so can't pick a range of them")
+    first, last = first or 1, last or len(film)
+    if first > last or last > len(film):
+        raise ValueError(f"Images {first}-{last} aren't all on this film, which has {len(film)} images")
+    return list(enumerate(film, 1))[first - 1:last]
+
+
 def item_images(group, page_url):
-    """The image IDs of the book the link points to, with their image numbers in the group.
+    """The image IDs of the book the link points to, with their image numbers on the film.
 
     An image group can hold several books filmed together (some of them
     restricted), each listed as a child group; the viewer's URL names the one
-    being viewed as groupId. A group with no such books is one book.
+    being viewed as groupId. A group with no such books is one book. If its
+    place on the film isn't known, its images are numbered from 1.
     """
     all_apids = group["imageApids"]
-    number = {apid: i for i, apid in enumerate(all_apids, 1)}
-    group_id = parse_qs(urlparse(page_url).query).get("groupId", [None])[0]
+    number = {apid: i for i, apid in enumerate(film_apids(group) or all_apids, 1)}
+    group_id = link_group_id(page_url)
     apids = all_apids
     for child in group.get("childGroups") or []:
         if child.get("id") == group_id and child.get("imageApids"):
@@ -184,32 +224,52 @@ def sign_in(page):
     print("Signed in")
 
 
-def download_book(page, url, savePath=FAMILYSEARCH_DIR, on_image=None, on_total=None):
-    """Download one book's images with a signed-in page.
+def book_folder_name(group, title, images, page_url, ranged=False):
+    """The folder for these images of the group.
+
+    Books on one film can share a title, and everything in a source's folder is
+    read as that source, so part of a film is named after which part it is.
+    """
+    film = group["imageGroupNumber"]
+    if ranged:
+        return f"{title} (film {film}, images {images[0][0]}-{images[-1][0]})"
+    if group.get("filmBooks") is not None:
+        # A film link: name the folder after the linked book and its film,
+        # as the film may hold other books too.
+        return f"{title} (film {film})"
+    everything = film_apids(group)
+    if everything is None or len(images) < len(everything):
+        return f"{title} (film {film}, group {link_group_id(page_url) or group.get('id')})"
+    return title
+
+
+def download_book(page, url, savePath=FAMILYSEARCH_DIR, on_image=None, on_total=None,
+                  first_image=None, last_image=None):
+    """Download one book's images with a signed-in page, or a range of a film's images.
 
     Returns (directory, images in the book, images skipped as restricted).
     on_image and on_total are as for main().
     """
     group = open_image_group(page, url)
+    ranged = first_image is not None or last_image is not None
+    images = image_range(group, first_image, last_image) if ranged else item_images(group, page.url)
     if group.get("filmBooks") is not None:
-        # A film link: name the folder after the linked book and its film,
-        # as the film may hold other books too.
-        folder_name = f"{group['title'] or 'Film'} (film {group['imageGroupNumber']})"
+        title = group["title"] or "Film"
     else:
-        folder_name = page.locator("h1.textBaseCss_tt5gnaq > span:nth-child(1)").inner_text()
+        title = page.locator("h1.textBaseCss_tt5gnaq > span:nth-child(1)").inner_text()
+    folder_name = book_folder_name(group, title, images, page.url, ranged)
     fullSavePath = book_dir(savePath, SerializeFolderName(folder_name))
-    images = item_images(group, page.url)
     total = len(images)
     print(f"Scraping {folder_name}: {total} images "
-          f"(images {images[0][0]}-{images[-1][0]} of {len(group['imageApids'])})")
-    if (group.get("filmBooks") or 0) > 1:
+          f"(images {images[0][0]}-{images[-1][0]} of {len(film_apids(group) or group['imageApids'])})")
+    if (group.get("filmBooks") or 0) > 1 and not ranged:
         print(f"The film holds {group['filmBooks']} catalogued books; downloading the whole film")
     if on_total:
         on_total(total)
     restricted = 0
     for number, apid in images:
         # Named as the viewer's Download button names them: film number
-        # and the image's number in the whole group.
+        # and the image's number on the film.
         path = os.path.join(fullSavePath, f"{group['imageGroupNumber']}_{number:05d}.jpg")
         try:
             download_image(page, apid, path)
@@ -229,19 +289,21 @@ def download_book(page, url, savePath=FAMILYSEARCH_DIR, on_image=None, on_total=
     return fullSavePath, total, restricted
 
 
-def main(ids, savePath = FAMILYSEARCH_DIR, on_image=None, on_total=None):
+def main(ids, savePath = FAMILYSEARCH_DIR, on_image=None, on_total=None, first_image=None, last_image=None):
     """Scrape each book URL in ids; returns the directory saved for each.
 
     on_image(path), if given, is called as each page image is saved, and
     on_total(n) with a book's image count before its download starts (and
-    again, lowered, as restricted images are skipped).
+    again, lowered, as restricted images are skipped). first_image and
+    last_image, if given, limit film links to those images of the film.
     """
     saved_dirs = []
     with Camoufox() as browser:
         page = browser.new_page()
         sign_in(page)
         for id in ids:
-            directory, _, _ = download_book(page, id, savePath, on_image, on_total)
+            directory, _, _ = download_book(page, id, savePath, on_image, on_total,
+                                            first_image, last_image)
             saved_dirs.append(directory)
     return saved_dirs
 

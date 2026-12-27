@@ -444,7 +444,9 @@ link, and run `chrome.storage.local.get("machine-id", console.log)` in its conso
 Links to a single film image, like `.../ark:/61903/3:1:XXXX?i=200`, download the whole
 microfilm. A film often holds several catalogued books, and FamilySearch doesn't say
 which images belong to which, so the folder is named after the linked book plus its film
-number, and the script says when the film holds more than one book.
+number, and the script says when the film holds more than one book. A link with a
+`groupId` downloads only that book. Images are numbered by their place on the film, and
+if the film holds other books, the folder's name ends with the film number and group.
 
 **At home.** Start the web app, then point the importer at the folder with the manifest:
 
@@ -487,8 +489,15 @@ project moves, then restart the client.
 | `create_topic`, `set_source_topic` | Create a topic or assign a book. Pass a null topic to remove the assignment. |
 | `rename_source` | Change a source's title. |
 
-Library reads work while the app is offline. Job and topic management require the
-running web app, which binds to `127.0.0.1` by default and has no authentication.
+For FamilySearch, `add_source` takes one book from a link with a `groupId`, and the whole
+film from a plain film link. `first_image` and `last_image` limit a plain film link to those
+images; they are stored with the source, so **Retry** uses the same range.
+
+Library reads work while the app is offline. If `add_source` can't reach the app, it saves
+the book in `jiapu.db` (`saved_requests`), and the app queues saved books in order a few
+seconds after it next starts. `list_sources` shows them with status `Saved`. Other job and
+topic management requires the running web app, which binds to `127.0.0.1` by default and has
+no authentication. `GENEALOGY_APP_URL` must match the app's port, or a running app looks off.
 When upgrading an existing instance, restart it after all jobs finish so it loads the
 JSON endpoints.
 

@@ -13,7 +13,10 @@ from mcp.server.mcpserver import Image, MCPServer
 from PIL import Image as PillowImage
 
 from contextlib import asynccontextmanager
+from urllib3.exceptions import NewConnectionError
+import database
 import library
+from Scraping.sites import check_source
 
 APP_URL = os.getenv("GENEALOGY_APP_URL", "http://127.0.0.1:8000").rstrip("/")
 mcp = MCPServer("genealogy-tools", instructions=(
@@ -53,11 +56,18 @@ async def list_topics():
 @mcp.tool()
 async def list_sources(topic_id: int | None = None, status: str = "", category: str = "",
                        text: str = "", limit: int = 50, offset: int = 0):
-    """Browse books by topic, title/URL, category, or status (active, Completed, Failed)."""
+    """Browse books by topic, title/URL, category, or status (active, Completed, Failed, Saved).
+
+    Books add_source saved while the web app was off come first, on top of limit, with status
+    Saved, a saved_request_id and no source id; they start when the web app next runs."""
     async with reader() as db:
         rows = await library.list_sources(db, topic_id, status, category, text,
                                           limit=min(max(limit, 0), 100), offset=max(offset, 0))
-    return [dict(row, viewer_url=viewer(row["id"])) for row in rows]
+        saved = []
+        if status in ("", "active", "Saved") and offset <= 0:
+            saved = await library.list_saved_requests(db, topic_id, category, text)
+    return ([dict(row, id=None, status="Saved", note="Starts when the web app next runs.") for row in saved]
+            + [dict(row, viewer_url=viewer(row["id"])) for row in rows])
 
 
 @mcp.tool()
@@ -161,24 +171,72 @@ async def get_source_pages(source_id: int, start_page: int = 1, count: int = 10,
     return pages
 
 
+class AppUnreachable(ToolError):
+    """The web app can't be reached, so it never got the request."""
+
+
+def never_connected(exc: requests.ConnectionError) -> bool:
+    """Whether the connection was never made, rather than dropped after the app may have acted on it."""
+    reason = getattr(exc.args[0], "reason", None) if exc.args else None
+    return isinstance(exc, requests.ConnectTimeout) or isinstance(reason, NewConnectionError)
+
+
 async def api(method, path, body=None):
     try:
         response = await asyncio.to_thread(requests.request, method, APP_URL + path, json=body, timeout=30)
     except requests.ConnectionError as exc:
-        raise ToolError(f"The Genealogy Tools web app isn't running at {APP_URL}") from exc
+        if never_connected(exc):
+            raise AppUnreachable(f"The Genealogy Tools web app isn't running at {APP_URL}") from exc
+        raise ToolError(f"The web app at {APP_URL} dropped the connection before answering, so it may or may not"
+                        " have done this. Check before trying again.") from exc
     if not response.ok:
         raise ToolError(f"Web app returned {response.status_code}: {response.text[:500]}")
     return response.json()
 
 
+async def save_for_later(url, topic_id, first_image, last_image):
+    """Keep an add_source request for the web app to start when it next runs."""
+    try:
+        url, category = check_source(url, first_image, last_image)
+    except ValueError as exc:
+        raise ToolError(f"{exc} Nothing was saved.") from exc
+    # The app always uses the project's own database, whatever GENEALOGY_DB_PATH says.
+    path = library.PROJECT_ROOT / database.DB_PATH
+    if not path.is_file():
+        raise ToolError(f"The web app isn't running at {APP_URL}, and {path.name} doesn't exist yet to save the"
+                        " book in; start the web app once to create it.")
+    try:
+        request_id, new = await database.save_request(path, url, category, topic_id, first_image, last_image)
+    except LookupError as exc:
+        raise ToolError(f"Unknown topic_id {topic_id}. Nothing was saved.") from exc
+    return dict(status="Saved", saved_request_id=request_id, url=url, category=category, topic_id=topic_id,
+                first_image=first_image, last_image=last_image,
+                message=(f"NOT started: the web app couldn't be reached at {APP_URL}. The book "
+                         + ("is saved" if new else "was already saved")
+                         + " and will start when the web app next runs. Until then list_sources shows it as Saved."))
+
+
 @mcp.tool()
-async def add_source(url: str, topic_id: int | None = None):
+async def add_source(url: str, topic_id: int | None = None, first_image: int | None = None,
+                     last_image: int | None = None):
     """Queue a book from a FamilySearch, MyChinaRoots, ZtZupu, 23mofang, National
     Library of China (read.nlc.cn) or Taiwan Historica (onlinearchives.th.gov.tw) link
     and return immediately. For Taiwan Historica, pass onlinearchives.th.gov.tw/<典藏號>. A 23mofang family link with
     several books adds a source for each. Scraping and OCR take minutes (about 4 extra
-    minutes for cold OCR engines). Check back with source_status."""
-    return await api("POST", "/api/sources", dict(url=url, topic_id=topic_id))
+    minutes for cold OCR engines). Check back with source_status.
+
+    A FamilySearch link with a groupId (...?view=explore&groupId=M9M5-BSJ) adds that one book.
+    A plain film link, with no groupId, downloads the whole film, which may hold many books;
+    first_image and last_image (counted from 1 along the film, both included) limit it to those
+    images. Don't give them with a groupId link.
+
+    If the web app isn't running, the book is saved instead (status Saved) and starts when the
+    web app next runs; tell the user so. list_sources shows saved books."""
+    body = dict(url=url, topic_id=topic_id, first_image=first_image, last_image=last_image)
+    try:
+        return await api("POST", "/api/sources", body)
+    except AppUnreachable:
+        return await save_for_later(url, topic_id, first_image, last_image)
 
 
 @mcp.tool()

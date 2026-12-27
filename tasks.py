@@ -18,7 +18,7 @@ print(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 sys.path.append(os.path.join(os.path.dirname(__file__), 'CamoufoxScraping'))
 
 from Scraping import FamilySearch, MCR, hanji_news, mofang, nlc, taiwan_historica, ztzupu
-from database import get_db
+from database import claim_saved_requests, forget_saved_requests, get_db
 
 # How many sources from one website may scrape at once, and separately how many
 # may be OCR'd at once. A source gives up its scraping slot as soon as its images
@@ -369,7 +369,7 @@ async def process_downloaded_source(source_id: int, image_dir: str):
 
 
 def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_saved=None,
-                     on_details=None, on_books=None) -> str | None:
+                     on_details=None, on_books=None, first_image=None, last_image=None) -> str | None:
     """Scrape one book and return the directory its page images were saved in.
 
     FamilySearch, MyChinaRoots, 23mofang, NLC and TaiwanHistorica download pages one after another and call
@@ -381,11 +381,13 @@ def run_scraper_sync(category: str, url: str, on_image=None, on_total=None, on_s
     and on_saved() as ZtZupu saves each page. 23mofang, NLC and TaiwanHistorica also call on_details(text)
     with what the site says about the book, and 23mofang on_books(urls) when the link is a
     family with several books, of which it then downloads only the first.
+    first_image and last_image limit a FamilySearch film link to those images.
     """
     print(f"Running scraper for {category} with URL: {url}")
     try:
         if category == "FamilySearch":
-            saved_dirs = FamilySearch.main([url], on_image=on_image, on_total=on_total)
+            saved_dirs = FamilySearch.main([url], on_image=on_image, on_total=on_total,
+                                           first_image=first_image, last_image=last_image)
         elif category == "MyChinaRoots":
             saved_dirs = MCR.main([url.split("/")[-1]], on_image=on_image, on_total=on_total)
         elif category == "ZtZupu":
@@ -468,7 +470,7 @@ async def set_source_details(source_id: int, details: str):
         await db.close()
 
 
-# Jobs for books found while scraping; asyncio itself only keeps weak references.
+# Jobs started outside a request (books found while scraping, saved requests); asyncio itself only keeps weak references.
 _extra_jobs: set[asyncio.Task] = set()
 
 
@@ -497,9 +499,26 @@ async def split_into_books(source_id: int, category: str, urls: list[str]):
     finally:
         await db.close()
     for new_id, url in added:
-        job = asyncio.create_task(process_jiapu_source(new_id, url, category))
-        _extra_jobs.add(job)
-        job.add_done_callback(_extra_jobs.discard)
+        start_job(new_id, url, category)
+
+
+def start_job(source_id: int, url: str, category: str):
+    job = asyncio.create_task(process_jiapu_source(source_id, url, category))
+    _extra_jobs.add(job)
+    job.add_done_callback(_extra_jobs.discard)
+
+
+async def start_saved_requests() -> int:
+    """Queue the books that add_source saved while the app was off, oldest first.
+
+    A request is only deleted once its job has started. If the app stops before
+    that, the next start finds the request with the source it already made.
+    """
+    claimed = await claim_saved_requests()
+    for source_id, url, category in claimed:
+        start_job(source_id, url, category)
+    await forget_saved_requests([source_id for source_id, _, _ in claimed])
+    return len(claimed)
 
 
 async def save_catalog_pages(source_id: int, image_dir: str):
@@ -621,6 +640,9 @@ async def _process_jiapu_source(source_id: int, url: str, category: str, scrape_
             await db.execute(
                 "UPDATE sources SET status = 'Scraping', error = NULL WHERE id = ?", (source_id,)
             )
+            # Kept with the source, so a retry downloads the same images.
+            cursor = await db.execute("SELECT first_image, last_image FROM sources WHERE id = ?", (source_id,))
+            image_range = tuple(await cursor.fetchone() or (None, None))
             await db.commit()
         finally:
             await db.close()
@@ -629,7 +651,7 @@ async def _process_jiapu_source(source_id: int, url: str, category: str, scrape_
 
         # Run the synchronous scraper in a separate thread so it doesn't block the event loop
         image_dir = await asyncio.to_thread(
-            run_scraper_sync, category, url, on_image, on_total, on_saved, on_details, on_books
+            run_scraper_sync, category, url, on_image, on_total, on_saved, on_details, on_books, *image_range
         )
         scraped = True
         scrape_done()
